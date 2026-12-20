@@ -2,6 +2,8 @@
 
 **A self-hosted, end-to-end encrypted messenger with post-quantum key agreement, a hybrid post-quantum Double Ratchet, and sealed sender.** Send texts, photos, videos and files that only the people in the conversation can read: not the server, not the network, and not a future quantum computer replaying today's traffic.
 
+**[Try the live demo](https://obscura-hmzs.onrender.com)** (free hosting: the first load can take up to a minute while the server wakes up)
+
 ![Chat](docs/screenshots/chat.png)
 
 | | |
@@ -71,7 +73,7 @@ docker compose up -d
 
 To stop it: `docker compose down`. Your server data is kept in a Docker volume and survives restarts.
 
-### Chat with a friend over the internet (free, no domain needed)
+### Chat with a friend over the internet from your own PC (free, no domain needed)
 
 A Cloudflare quick tunnel gives your local server a temporary public `https://` link:
 
@@ -104,9 +106,23 @@ The passphrase is something **you make up**, not your email or any other passwor
 | Your PC + Cloudflare tunnel | Free | Works only while your PC is on; link changes on restart |
 | Same Wi-Fi (LAN) | Free | Friends open `http://<your-PC-IP>:8090`; no internet exposure |
 | Oracle Cloud Always Free VM | Free | Run the `https` profile with your own domain |
-| Render / Railway / Fly.io | Free tier sleeps; ~$5-7/month for always-on with a disk | Needs persistent storage for `DATA_DIR` |
+| Render / Railway / Fly.io | Free tier sleeps; ~$5-7/month for always-on with a disk | Use persistent storage for `DATA_DIR`; see [Deploy on Render](#deploy-on-render) for what happens without it |
 | Vercel / Netlify | Not suitable | No long-lived WebSockets, no persistent disk, small upload limit |
 
+### Deploy on Render
+
+The [live demo](https://obscura-hmzs.onrender.com) runs this way, with no PC, tunnel or domain needed:
+
+1. Fork this repo. In Render, create a **Web Service** from your fork. It uses the included `Dockerfile`.
+2. Set the health check path to `/v1/health`.
+3. Set these environment variables: `TRUST_PROXY=1`, `HSTS=1`, `MAX_BLOB_MB=50` (the free plan has little memory, and uploads are held in memory).
+
+The free plan has no persistent disk, so the server's data is erased whenever it sleeps or redeploys. Clients recover on their own: when the app reconnects, it registers the same identity again, so contacts, chat history and invite links keep working. What you do lose:
+
+* Messages and files not yet delivered at the time of the reset.
+* Reachability until you reopen the app: nobody can message you until your client has registered again.
+
+For real use, choose a paid plan and mount a disk at `/data`.
 
 ---
 
@@ -186,7 +202,7 @@ sequenceDiagram
 ## Tests
 
 ```bash
-npm test              # 53 unit + integration tests (vitest)
+npm test              # 56 unit + integration tests (vitest)
 npm start &           # then, in another shell:
 npx playwright install chromium   # once, if you don't have it
 npm run e2e           # 12-step test with two real browsers
