@@ -62,7 +62,7 @@ let photoBytes, videoBytes;
 }
 
 async function newUser(name, viewport = { width: 1280, height: 800 }) {
-  const ctx = await browser.newContext({ viewport, permissions: ['clipboard-read', 'clipboard-write'] });
+  const ctx = await browser.newContext({ viewport, colorScheme: 'dark', permissions: ['clipboard-read', 'clipboard-write'] });
   const page = await ctx.newPage();
   page.on('console', (m) => {
     const t = m.text();
