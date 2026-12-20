@@ -77,7 +77,14 @@ export interface Message {
   status?: 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
   expiresAt?: number | null;
   crypto?: CryptoDetails;
+  /** ID of the message this one answers. Only the ID travels, so a quote cannot be forged or outlive its original. */
+  replyTo?: string;
+  reactions?: { me?: string; them?: string; themAt?: number };
+  /** Deleted for everyone: the content is gone, a placeholder stays. */
+  deleted?: boolean;
 }
+
+export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
 
 interface IdentityRecord {
   sigPub: string;
@@ -125,7 +132,9 @@ interface SessionEntry {
 }
 
 type Payload =
-  | { t: 'msg'; id: string; ts: number; text?: string; file?: FilePointerJSON; timer?: number; p?: ProfileJSON }
+  | { t: 'msg'; id: string; ts: number; text?: string; file?: FilePointerJSON; timer?: number; re?: string; p?: ProfileJSON }
+  | { t: 'react'; id: string; e: string | null; ts: number; p?: ProfileJSON }
+  | { t: 'delete'; id: string; p?: ProfileJSON }
   | { t: 'receipt'; kind: 'delivered' | 'read'; ids: string[]; p?: ProfileJSON }
   | { t: 'profile'; p: ProfileJSON }
   | { t: 'timer'; timer: number; p?: ProfileJSON };
@@ -148,6 +157,7 @@ interface FilePointerJSON {
 export type ClientEvent =
   | { type: 'message'; contactId: string; message: Message }
   | { type: 'message-updated'; contactId: string; message: Message }
+  | { type: 'reaction'; contactId: string; message: Message; emoji: string }
   | { type: 'messages-removed'; contactId: string; ids: string[] }
   | { type: 'contact'; contact: Contact }
   | { type: 'connection'; state: 'online' | 'offline' }
@@ -155,6 +165,7 @@ export type ClientEvent =
 
 const VAULT_KEY = 'vault';
 const MAX_SESSIONS = 5;
+const MAX_TOMBSTONES = 500;
 const OPK_TARGET = 100;
 const OPK_LOW = 25;
 const PQ_OPK_TARGET = 25;
@@ -587,14 +598,14 @@ export class ObscuraClient {
     for (const m of changed) this.emit({ type: 'message-updated', contactId, message: m });
   }
 
-  async sendText(contactId: string, text: string): Promise<Message> {
+  async sendText(contactId: string, text: string, replyTo?: string): Promise<Message> {
     if (!text.trim()) throw new Error('Empty message');
     if (text.length > 16_000) throw new Error('Message too long');
-    return this.sendUserMessage(contactId, { text });
+    return this.sendUserMessage(contactId, { text, replyTo });
   }
 
   /** Encrypt a file locally, upload only ciphertext, then send the key inside an E2EE message. */
-  async sendFile(contactId: string, data: Uint8Array, name: string, mime: string): Promise<Message> {
+  async sendFile(contactId: string, data: Uint8Array, name: string, mime: string, replyTo?: string): Promise<Message> {
     if (data.length > MAX_FILE_BYTES) throw new Error('File is larger than 100 MB');
     const { blob, pointer } = encryptAttachment(data);
     const up = await this.api.uploadBlob(blob);
@@ -611,12 +622,13 @@ export class ObscuraClient {
     };
     wipe(pointer.key);
     return this.sendUserMessage(contactId, {
+      replyTo,
       file: ptr,
       local: { fileId, name: ptr.name, mime: ptr.mime, size: ptr.size, state: 'ready' },
     });
   }
 
-  private async sendUserMessage(contactId: string, body: { text?: string; file?: FilePointerJSON; local?: FileInfo }): Promise<Message> {
+  private async sendUserMessage(contactId: string, body: { text?: string; file?: FilePointerJSON; local?: FileInfo; replyTo?: string }): Promise<Message> {
     const c = await this.getContact(contactId);
     if (!c) throw new Error('Unknown contact');
     if (c.blocked) throw new Error('Contact is blocked');
@@ -629,6 +641,7 @@ export class ObscuraClient {
       file: body.local,
       status: 'sending',
       expiresAt: c.timer ? now + c.timer * 1000 : null,
+      replyTo: body.replyTo,
     };
     await this.mutex.run(() => this.appendMessage(contactId, msg));
     try {
@@ -639,6 +652,7 @@ export class ObscuraClient {
         text: body.text,
         file: body.file,
         timer: c.timer || undefined,
+        re: body.replyTo,
       });
       await this.mutex.run(() =>
         this.updateMessages(contactId, (m) => {
@@ -655,6 +669,62 @@ export class ObscuraClient {
       throw e;
     }
     return msg;
+  }
+
+  /** React to a message, or pass null to take the reaction back. */
+  async react(contactId: string, messageId: string, emoji: string | null): Promise<void> {
+    if (emoji !== null && !isEmoji(emoji)) throw new Error('Not an emoji');
+    let before: string | undefined;
+    let found = false;
+    const apply = (value: string | undefined) =>
+      this.mutex.run(() =>
+        this.updateMessages(contactId, (m) => {
+          if (m.id !== messageId || m.dir === 'system' || m.deleted) return false;
+          found = true;
+          if (m.reactions?.me === value) return false;
+          before = m.reactions?.me;
+          m.reactions = { ...m.reactions, me: value };
+          return true;
+        }),
+      );
+    await apply(emoji ?? undefined);
+    if (!found) throw new Error('That message is no longer here');
+    try {
+      await this.sendPayload(contactId, { t: 'react', id: messageId, e: emoji, ts: Date.now() });
+    } catch (e) {
+      await apply(before);
+      throw e;
+    }
+  }
+
+  /**
+   * Ask the other person's app to erase one of your messages, then erase it here.
+   * It relies on their app cooperating: it cannot undo a screenshot or a copy.
+   */
+  async deleteForEveryone(contactId: string, messageId: string): Promise<void> {
+    const m = (await this.messages(contactId)).find((x) => x.id === messageId);
+    if (!m || m.dir !== 'out' || m.deleted) throw new Error('Only your own messages can be deleted for everyone');
+    await this.sendPayload(contactId, { t: 'delete', id: messageId });
+    await this.mutex.run(() => this.eraseContent(contactId, messageId, 'out'));
+  }
+
+  /** Replace a message with a placeholder. Call with the lock held. Returns the message as it was. */
+  private async eraseContent(contactId: string, messageId: string, dir: 'in' | 'out'): Promise<Message | null> {
+    let before: Message | null = null;
+    await this.updateMessages(contactId, (m) => {
+      if (m.id !== messageId || m.dir !== dir || m.deleted) return false;
+      before = { ...m };
+      m.deleted = true;
+      delete m.text;
+      delete m.file;
+      delete m.reactions;
+      delete m.replyTo;
+      delete m.crypto;
+      return true;
+    });
+    const file = (before as Message | null)?.file;
+    if (file) await this.store.del(`file:${file.fileId}`);
+    return before;
   }
 
   async setTimer(contactId: string, seconds: number): Promise<void> {
@@ -887,7 +957,18 @@ export class ObscuraClient {
         status: 'delivered',
         expiresAt: payload.timer ? now + clampTimer(payload.timer) * 1000 : null,
         crypto: details,
+        replyTo: typeof payload.re === 'string' ? payload.re.slice(0, 64) : undefined,
       };
+      const gone = (await this.store.get<string[]>(`gone:${senderId}`)) ?? [];
+      if (gone.includes(m.id)) {
+        // Its deletion overtook it on the way here: keep only the placeholder, and free the server's copy of any file.
+        const f = payload.file;
+        if (f) after.push(() => this.api.deleteBlob(String(f.blob), String(f.del)));
+        await this.store.put(`gone:${senderId}`, gone.filter((id) => id !== m.id));
+        await this.saveContact(c);
+        await this.appendMessage(senderId, { id: m.id, dir: 'in', ts: m.ts, status: 'read', expiresAt: m.expiresAt, deleted: true });
+        return;
+      }
       if (payload.timer !== undefined) payload.timer = clampTimer(payload.timer);
       if (payload.timer !== undefined && payload.timer !== c.timer) c.timer = payload.timer;
       if (payload.file) {
@@ -911,6 +992,31 @@ export class ObscuraClient {
         m.status = payload.kind;
         return true;
       });
+    } else if (payload.t === 'react') {
+      await this.saveContact(c);
+      const emoji = isEmoji(payload.e) ? payload.e : undefined;
+      if (payload.e !== null && !emoji) return;
+      const at = Number(payload.ts) || 0;
+      let hit: Message | undefined;
+      await this.updateMessages(senderId, (m) => {
+        // Envelopes can overtake each other, so an older reaction never replaces a newer one.
+        if (m.id !== payload.id || m.dir === 'system' || m.deleted || at < (m.reactions?.themAt ?? 0)) return false;
+        m.reactions = { ...m.reactions, them: emoji, themAt: at };
+        hit = m;
+        return true;
+      });
+      if (hit && emoji) this.emit({ type: 'reaction', contactId: senderId, message: hit, emoji });
+    } else if (payload.t === 'delete') {
+      const id = String(payload.id).slice(0, 64);
+      const list = await this.messages(senderId);
+      if (!list.some((m) => m.id === id)) {
+        const gone = (await this.store.get<string[]>(`gone:${senderId}`)) ?? [];
+        await this.store.put(`gone:${senderId}`, [...gone, id].slice(-MAX_TOMBSTONES));
+      }
+      // 'in' only: nobody can delete what you wrote.
+      const erased = await this.eraseContent(senderId, id, 'in');
+      if (erased && erased.status !== 'read' && c.unread) c.unread -= 1;
+      await this.saveContact(c);
     } else if (payload.t === 'timer') {
       c.timer = clampTimer(payload.timer);
       await this.saveContact(c);
@@ -931,9 +1037,16 @@ export class ObscuraClient {
     } catch {
       state = 'error';
     }
-    await this.mutex.run(() =>
-      this.updateMessages(contactId, (m) => (m.id === messageId && m.file ? ((m.file.state = state), true) : false)),
-    );
+    await this.mutex.run(async () => {
+      let kept = false;
+      await this.updateMessages(contactId, (m) => {
+        if (m.id !== messageId || !m.file) return false;
+        m.file.state = state;
+        return (kept = true);
+      });
+      // Deleted or expired while it was downloading: do not leave the file behind.
+      if (!kept) await this.store.del(`file:${fileId}`);
+    });
   }
 
   /** Disappearing messages: delete expired messages and their media from local storage. */
@@ -968,6 +1081,11 @@ function cryptoDetails(kind: 'prekey' | 'message', info: MessageInfo, wire: Uint
     envelopeBytes: wire.length,
     envelopeHead: toB64(wire.subarray(0, 48)),
   };
+}
+
+/** Reactions arrive from the peer: accept a single short emoji and nothing else. */
+function isEmoji(v: unknown): v is string {
+  return typeof v === 'string' && v.length <= 16 && /^\p{Extended_Pictographic}[\p{Emoji_Modifier}\u200d\ufe0f\p{Extended_Pictographic}]*$/u.test(v);
 }
 
 /** Timer values arrive from the peer: never trust them blindly. */

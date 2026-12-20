@@ -25,11 +25,18 @@ export function dayLabel(ts: number, now = Date.now()): string {
 
 export const listTime = (ts: number) => (dayLabel(ts) === 'Today' ? clock(ts) : dayLabel(ts));
 
-export function previewText(m: Message): string {
+/** What a message says in a few words: its text, or the kind of file. */
+export function summary(m: Message): string {
+  if (m.deleted) return 'Message deleted';
   const f = m.file;
   const kind = f && (INLINE_IMAGE.test(f.mime) ? 'Photo' : INLINE_VIDEO.test(f.mime) ? 'Video' : INLINE_AUDIO.test(f.mime) ? 'Audio' : f.name);
-  return `${m.dir === 'out' ? 'You: ' : ''}${m.text ?? kind ?? ''}`;
+  return m.text ?? kind ?? '';
 }
+
+export const previewText = (m: Message) => `${m.dir === 'out' && !m.deleted ? 'You: ' : ''}${summary(m)}`;
+
+export const REACTION_NAMES: Record<string, string> = { '👍': 'thumbs up', '❤️': 'heart', '😂': 'laughing', '😮': 'surprised', '😢': 'sad', '🙏': 'thank you' };
+export const reactionName = (e: string) => REACTION_NAMES[e] ?? e;
 
 export function fadesIn(expiresAt: number, now: number): string {
   const s = Math.max(0, Math.ceil((expiresAt - now) / 1000));

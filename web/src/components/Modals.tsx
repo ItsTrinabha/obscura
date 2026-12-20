@@ -1,10 +1,10 @@
 import { ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import type { Contact, Message, ObscuraClient, ServerView } from '@obscura/core';
-import { DEFAULT_KDF, formatDuration, fromB64, toHex } from '@obscura/core';
-import { Block, Close, Copy, Download, LinkIcon, Lock, Pencil, QR, ShieldCheck, Trash } from './Icons';
+import { DEFAULT_KDF, formatDuration, fromB64, REACTIONS, toHex } from '@obscura/core';
+import { Block, Close, Copy, Download, LinkIcon, Lock, Pencil, QR, Reply, ShieldCheck, Trash } from './Icons';
 import { KeyPattern, Perforations } from './KeyPattern';
-import { formatBytes, TIMERS } from '../format';
+import { formatBytes, reactionName, summary, TIMERS } from '../format';
 import { Prefs, SIZES } from '../prefs';
 
 /** Native <dialog>: the browser traps focus, makes the page behind inert and handles Escape. */
@@ -352,13 +352,37 @@ export function NewChatModal(props: { onInvite: () => void; onAdd: () => void; o
   );
 }
 
-export function MessageModal(props: { client: ObscuraClient; message: Message; contact: Contact; onClose: () => void; onInspect: () => void; onToast: (s: string) => void }) {
+export function MessageModal(props: { client: ObscuraClient; message: Message; contact: Contact; onClose: () => void; onReply: () => void; onInspect: () => void; onToast: (s: string) => void }) {
   const { client, message: m, contact } = props;
+  // Nothing to react or reply to when it was deleted, never arrived, or they cannot be reached.
+  const canTalk = !m.deleted && m.status !== 'failed' && m.status !== 'sending' && !contact.blocked && !!contact.accessKey;
   const fail = (e: unknown) => props.onToast((e as Error).message);
   return (
     <Modal title="Message" onClose={props.onClose}>
-      <p className="quoted">{m.text ?? m.file?.name}</p>
+      <p className="quoted">{m.text ?? m.file?.name ?? summary(m)}</p>
+      {canTalk && (
+        <div className="reactions-bar" role="group" aria-label="React">
+          {REACTIONS.map((e) => (
+            <button
+              key={e}
+              aria-label={`React with ${reactionName(e)}`}
+              aria-pressed={m.reactions?.me === e}
+              onClick={() => {
+                void client.react(contact.id, m.id, m.reactions?.me === e ? null : e).catch(fail);
+                props.onClose();
+              }}
+            >
+              {e}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="menu-list">
+        {canTalk && (
+          <button onClick={props.onReply}>
+            <Reply /> Reply
+          </button>
+        )}
         {m.text && (
           <button
             onClick={() => {
@@ -395,15 +419,27 @@ export function MessageModal(props: { client: ObscuraClient; message: Message; c
             <Lock size={22} /> How this was encrypted
           </button>
         )}
+        {canTalk && m.dir === 'out' && (
+          <button
+            className="danger"
+            onClick={async () => {
+              if (!confirm(`Delete this message for you and ${contact.name}? They may have already read, copied or saved it.`)) return;
+              await client.deleteForEveryone(contact.id, m.id).catch(fail);
+              props.onClose();
+            }}
+          >
+            <Trash /> Delete for everyone
+          </button>
+        )}
         <button
           className="danger"
           onClick={async () => {
-            if (!confirm(`Delete this message from your device? ${contact.name} will still have their copy.`)) return;
+            if (!m.deleted && !confirm(`Delete this message from your device? ${contact.name} will still have their copy.`)) return;
             await client.deleteMessage(contact.id, m.id).catch(fail);
             props.onClose();
           }}
         >
-          <Trash /> Delete for me
+          <Trash /> {m.deleted ? 'Remove placeholder' : 'Delete for me'}
         </button>
       </div>
     </Modal>

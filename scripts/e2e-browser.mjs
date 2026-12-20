@@ -196,6 +196,37 @@ if (SHOTS) {
   await alice.page.setViewportSize({ width: 1280, height: 800 });
 }
 
+// Reply, reactions and delete for everyone, as both people see them
+const menuFor = (u, text) => u.page.locator('.bubble', { hasText: text }).last().getByRole('button', { name: /Options for message/ });
+await menuFor(bob, 'Beautiful.').click();
+await bob.page.getByRole('button', { name: 'React with heart' }).click();
+await alice.page.getByRole('img', { name: 'Bob reacted with heart' }).waitFor({ timeout: 15000 });
+await menuFor(bob, 'Beautiful.').click();
+await bob.page.getByRole('button', { name: 'Reply', exact: true }).click();
+await bob.page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Message Alice');
+await bob.page.keyboard.type('Exactly the point.');
+await bob.page.keyboard.press('Enter');
+const reply = alice.page.locator('.bubble', { hasText: 'Exactly the point.' });
+await reply.getByRole('button', { name: /In reply to You/ }).waitFor({ timeout: 15000 });
+if (SHOTS) {
+  await alice.page.waitForTimeout(500);
+  await alice.page.screenshot({ path: `${shotDir}/replies.png` });
+}
+log('Reactions and replies reach the other side');
+
+await bob.page.getByLabel(/^Message Alice$/).fill('Oops, wrong chat');
+await bob.page.keyboard.press('Enter');
+await alice.page.getByRole('log').getByText('Oops, wrong chat').waitFor({ timeout: 15000 });
+bob.page.once('dialog', (d) => d.accept());
+await menuFor(bob, 'Oops, wrong chat').click();
+await bob.page.getByRole('button', { name: 'Delete for everyone' }).click();
+await alice.page.getByRole('log').getByText('Bob deleted this message').waitFor({ timeout: 15000 });
+assert((await alice.page.getByText('Oops, wrong chat').count()) === 0, 'deleted text is gone from the other screen');
+await menuFor(alice, 'Exactly the point.').click();
+assert((await alice.page.getByRole('button', { name: 'Delete for everyone' }).count()) === 0, "no delete-for-everyone on someone else's message");
+await alice.page.keyboard.press('Escape');
+log('Delete for everyone erases the message on both screens');
+
 // Inspector
 await alice.page.locator('.bubble-row.in .msg-menu').first().click();
 await alice.page.getByRole('button', { name: 'How this was encrypted' }).click();
@@ -239,7 +270,7 @@ await alice.page.getByText('Wrong passphrase.').waitFor({ timeout: 20000 });
 await alice.page.getByLabel('Passphrase').fill('correct horse battery staple 42');
 await alice.page.getByRole('button', { name: 'Unlock' }).click();
 await bobChat.click();
-await alice.page.getByRole('log').getByText('Beautiful. The server only ever saw ciphertext.').waitFor();
+await alice.page.getByRole('log').getByText('Beautiful. The server only ever saw ciphertext.').first().waitFor();
 log('Lock wipes keys; wrong passphrase rejected; correct one restores the encrypted history');
 
 // IndexedDB holds only ciphertext

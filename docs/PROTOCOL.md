@@ -210,3 +210,20 @@ sorted and concatenated into the 60-digit safety number shown on both devices.
 If both users initiate at the same time, each keeps up to five sessions per
 contact. Incoming ratchet messages are tried against each (no state mutation on
 failure); the session that decrypts is promoted, so both sides converge.
+
+## 14. Replies, reactions and deletion (`client.ts`)
+
+These are ordinary ratchet messages inside the sealed, padded envelope, so the
+server cannot tell them from text. Clients ignore payload types they do not know.
+
+* **Reply**: a message carries `re`, the ID of the message it answers. The quoted
+  text is never sent: each side looks it up locally. A quote therefore cannot be
+  forged, and cannot outlive a deleted or disappearing original.
+* **Reaction**: `{t: "react", id, e, ts}` with one emoji, or `null` to take it back.
+  Envelopes may arrive out of order, so a lower `ts` never replaces a higher one.
+* **Delete for everyone**: `{t: "delete", id}`. It is applied only to messages
+  received *from the sender of the deletion* in that conversation, so nobody can
+  delete what you wrote. Text, media, reactions and envelope details are erased and
+  a placeholder stays. If it arrives before its message, the ID is remembered (the
+  last 500 per contact) and the message is reduced to a placeholder on arrival.
+  It is a request to the other client, not a guarantee.

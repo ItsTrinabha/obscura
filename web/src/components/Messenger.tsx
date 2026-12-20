@@ -1,9 +1,9 @@
 import { Fragment, RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientEvent, Contact, Message, ObscuraClient } from '@obscura/core';
 import { formatDuration, MAX_FILE_BYTES } from '@obscura/core';
-import { clock, dayLabel, fadesIn, formatBytes, INLINE_AUDIO, INLINE_IMAGE, INLINE_VIDEO, listTime, previewText } from '../format';
+import { clock, dayLabel, fadesIn, formatBytes, INLINE_AUDIO, INLINE_IMAGE, INLINE_VIDEO, listTime, previewText, reactionName, summary } from '../format';
 import type { Prefs } from '../prefs';
-import { Alert, Back, Check, CheckCheck, Clock, Dots, File as FileIcon, Gear, Lock, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
+import { Alert, Back, Check, CheckCheck, Clock, Close, Dots, File as FileIcon, Gear, Lock, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
 import { colourClass, KeyPattern, Perforations } from './KeyPattern';
 import { AddContactModal, ChatOptionsModal, DisplayModal, InspectorModal, InviteModal, MessageModal, NewChatModal, SafetyModal, SecurityModal } from './Modals';
 
@@ -36,6 +36,7 @@ export function Messenger(props: {
   const [messages, setMessages] = useState<Message[]>([]);
   const [online, setOnline] = useState(client.online);
   const [modal, setModalState] = useState<ModalState>(() => (props.startWithInvite ? { kind: 'invite' } : null));
+  const [replyId, setReplyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const sidebar = useRef<HTMLElement>(null);
@@ -82,6 +83,9 @@ export function Messenger(props: {
       if (e.type === 'connection') setOnline(e.state === 'online');
       if (e.type === 'contact') void refreshContacts().catch(ignoreLocked);
       if (e.type === 'error') setToast(e.error);
+      if (e.type === 'reaction') {
+        setAnnouncement(`${contactsRef.current.find((c) => c.id === e.contactId)?.name ?? 'A contact'} reacted with ${reactionName(e.emoji)}`);
+      }
       if (e.type === 'message' || e.type === 'message-updated' || e.type === 'messages-removed') {
         void refreshLatest(e.contactId).catch(ignoreLocked);
         if (e.contactId === activeRef.current) {
@@ -108,6 +112,7 @@ export function Messenger(props: {
 
   useEffect(() => {
     setMessages([]);
+    setReplyId(null);
     void refreshMessages().catch(() => undefined);
     if (activeId) void client.markRead(activeId);
   }, [activeId, client, refreshMessages]);
@@ -189,6 +194,8 @@ export function Messenger(props: {
             contact={active}
             messages={messages}
             prefs={prefs}
+            replyId={replyId}
+            onCancelReply={() => setReplyId(null)}
             onBack={leaveChat}
             onOptions={() => setModal({ kind: 'options', contact: active })}
             onSafety={() => setModal({ kind: 'safety', contact: active })}
@@ -230,6 +237,10 @@ export function Messenger(props: {
           message={modal.message}
           contact={modal.contact}
           onClose={closeModal}
+          onReply={() => {
+            setModal(null); // focus goes to the message box, not back to the menu button
+            setReplyId(modal.message.id);
+          }}
           onInspect={() => setModal({ kind: 'inspect', message: modal.message, contact: modal.contact })}
           onToast={setToast}
         />
@@ -302,6 +313,8 @@ function Chat(props: {
   contact: Contact;
   messages: Message[];
   prefs: Prefs;
+  replyId: string | null;
+  onCancelReply: () => void;
   onBack: () => void;
   onOptions: () => void;
   onSafety: () => void;
@@ -329,6 +342,30 @@ function Chat(props: {
     const phone = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
     (phone || closed ? heading.current : composer.current)?.focus();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Looked up live, so a reply to something that has since been deleted or has faded is dropped.
+  const replying = messages.find((m) => m.id === props.replyId && !m.deleted);
+  useEffect(() => {
+    if (!props.replyId) return;
+    const t = setTimeout(() => composer.current?.focus()); // after the dialog has let go of focus
+    return () => clearTimeout(t);
+  }, [props.replyId]);
+
+  function cancelReply() {
+    props.onCancelReply();
+    composer.current?.focus();
+  }
+
+  function jumpTo(id: string) {
+    const el = document.getElementById(`msg-${id}`);
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView({ block: 'center' });
+    el.focus({ preventScroll: true });
+    el.classList.remove('flash');
+    void el.offsetWidth; // restart the animation
+    el.classList.add('flash');
+  }
 
   // Stay at the newest message while photos decode and text resizes, but do not
   // pull someone down who has scrolled up to read.
@@ -358,10 +395,12 @@ function Chat(props: {
   async function send() {
     const t = text.trim();
     if (!t || sending) return;
+    const re = replying?.id;
     setText('');
+    props.onCancelReply();
     setSending(true);
     try {
-      await client.sendText(contact.id, t);
+      await client.sendText(contact.id, t, re);
     } catch (e) {
       props.onToast((e as Error).message);
     } finally {
@@ -370,6 +409,8 @@ function Chat(props: {
   }
 
   async function sendFiles(files: FileList | File[]) {
+    let re = replying?.id;
+    props.onCancelReply();
     for (const f of Array.from(files)) {
       if (f.size > MAX_FILE_BYTES) {
         props.onToast(`${f.name} is larger than 100 MB`);
@@ -377,7 +418,8 @@ function Chat(props: {
       }
       setSending(true);
       try {
-        await client.sendFile(contact.id, new Uint8Array(await f.arrayBuffer()), f.name, f.type);
+        await client.sendFile(contact.id, new Uint8Array(await f.arrayBuffer()), f.name, f.type, re);
+        re = undefined; // only the first file is the reply
       } catch (e) {
         props.onToast((e as Error).message);
       } finally {
@@ -460,7 +502,7 @@ function Chat(props: {
                 <Timer size={16} /> {m.text}
               </p>
             ) : (
-              <Bubble client={client} message={m} from={contact.name} now={now} words={props.prefs.statusWords} onMenu={() => props.onMessage(m)} />
+              <Bubble client={client} message={m} from={contact.name} now={now} words={props.prefs.statusWords} quoted={m.replyTo ? messages.find((x) => x.id === m.replyTo) ?? null : undefined} onJump={jumpTo} onMenu={() => props.onMessage(m)} />
             )}
           </Fragment>
         ))}
@@ -472,6 +514,17 @@ function Chat(props: {
           <p className="timer-note">
             <Timer size={16} /> New messages fade after {formatDuration(contact.timer)}
           </p>
+        )}
+        {replying && (
+          <div className="replying">
+            <div className="quote">
+              <b>Replying to {replying.dir === 'out' ? 'yourself' : contact.name}</b>
+              <span>{summary(replying)}</span>
+            </div>
+            <button className="icon" onClick={cancelReply} aria-label="Cancel reply">
+              <Close />
+            </button>
+          </div>
         )}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && void sendFiles(e.target.files).then(() => (e.target.value = ''))} />
         <button className="icon" onClick={() => fileInput.current?.click()} aria-label="Attach photo, video or file" disabled={closed}>
@@ -487,6 +540,7 @@ function Chat(props: {
             disabled={closed}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && replying) cancelReply();
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send();
@@ -539,7 +593,7 @@ function useNow(messages: Message[]): number {
   return now;
 }
 
-function Bubble(props: { client: ObscuraClient; message: Message; from: string; now: number; words: boolean; onMenu: () => void }) {
+function Bubble(props: { client: ObscuraClient; message: Message; from: string; now: number; words: boolean; quoted?: Message | null; onJump: (id: string) => void; onMenu: () => void }) {
   const { message: m } = props;
   const [url, setUrl] = useState<string | null>(null);
   const fileId = m.file?.state === 'ready' ? m.file.fileId : null;
@@ -567,8 +621,17 @@ function Bubble(props: { client: ObscuraClient; message: Message; from: string; 
 
   return (
     <div className={`bubble-row ${m.dir}`}>
-      <div className={`bubble ${m.expiresAt ? 'fading' : ''}`}>
+      <div className={`bubble ${m.expiresAt ? 'fading' : ''} ${m.deleted ? 'deleted' : ''}`} id={`msg-${m.id}`} tabIndex={-1}>
         <span className="sr-only">{m.dir === 'out' ? 'You: ' : `${props.from}: `}</span>
+        {props.quoted && (
+          <button className="quote" onClick={() => props.onJump(props.quoted!.id)}>
+            <span className="sr-only">In reply to </span>
+            <b>{props.quoted.dir === 'out' ? 'You' : props.from}</b>
+            <span>{summary(props.quoted)}</span>
+          </button>
+        )}
+        {props.quoted === null && <div className="quote">Replying to a message that is no longer here</div>}
+        {m.deleted && <div className="text">{m.dir === 'out' ? 'You deleted this message' : `${props.from} deleted this message`}</div>}
         {m.file && (
           <div className="attachment">
             {m.file.state === 'downloading' && <div>Downloading and decrypting {m.file.name}…</div>}
@@ -595,10 +658,24 @@ function Bubble(props: { client: ObscuraClient; message: Message; from: string; 
           )}
           <span>
             {clock(m.ts)}
-            {m.dir === 'out' && m.status && props.words ? ',' : ''}
+            {m.dir === 'out' && m.status && !m.deleted && props.words ? ',' : ''}
           </span>
-          {m.dir === 'out' && m.status && <Status status={m.status} words={props.words} />}
+          {m.dir === 'out' && m.status && !m.deleted && <Status status={m.status} words={props.words} />}
         </div>
+        {(m.reactions?.me || m.reactions?.them) && (
+          <div className="reactions">
+            {m.reactions.them && (
+              <span role="img" aria-label={`${props.from} reacted with ${reactionName(m.reactions.them)}`}>
+                {m.reactions.them}
+              </span>
+            )}
+            {m.reactions.me && (
+              <span role="img" className="mine" aria-label={`You reacted with ${reactionName(m.reactions.me)}`}>
+                {m.reactions.me}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

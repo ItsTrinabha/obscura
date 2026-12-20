@@ -47,7 +47,7 @@ Then:
 
 1. Open the app, pick a display name and a passphrase. Your keys are generated in your browser.
 2. Click **Invite** and send the link or QR code to a friend. They open it, create an account, and an encrypted session starts automatically.
-3. Chat, attach photos/videos/files (or drag and drop), set disappearing messages.
+3. Chat, reply, react, attach photos/videos/files (or drag and drop), set disappearing messages, delete for everyone.
 4. Click **Verify safety number** and compare the 60 digits in person to rule out any interception.
 
 > For real use, serve it over HTTPS (the `https` profile does this). A web app's code comes from its server, so TLS is what stops a network attacker from tampering with it. See [Threat model](#threat-model).
@@ -135,8 +135,8 @@ For real use, choose a paid plan and mount a disk at `/data`.
 | ![Server view](docs/screenshots/server-view.png) | ![Invite](docs/screenshots/invite.png) |
 | **Security center** | **Mobile** |
 | ![Security center](docs/screenshots/security.png) | <img src="docs/screenshots/mobile.png" width="260"> |
-| **Key pattern** | **Locked** |
-| ![Key pattern](docs/screenshots/key.png) | ![Locked](docs/screenshots/locked.png) |
+| **Replies and reactions** | **Key pattern** |
+| ![Replies and reactions](docs/screenshots/replies.png) | ![Key pattern](docs/screenshots/key.png) |
 
 Every contact has a **key pattern**: a picture and colour derived from their account ID, which is the hash of their identity key. It helps you recognise people at a glance; it is not a replacement for comparing safety numbers.
 
@@ -196,7 +196,7 @@ sequenceDiagram
 
 * **A server that serves malicious JavaScript.** This is inherent to web apps: you trust the code your browser loads. Mitigations: run your own instance, always use HTTPS, and pin a known build. A packaged desktop/mobile client would remove this trust.
 * **Network-level metadata.** The relay knows the recipient of each envelope, its size and timing, and sees connecting IP addresses at the TCP level (it does not log them). Fetching a contact's prekeys is an authenticated request, so a malicious operator could note that you started a chat with that account (once per contact). Use Tor or a VPN if that matters.
-* **A compromised endpoint**: malware, screen capture, or someone holding the unlocked device. Disappearing messages cannot stop screenshots.
+* **A compromised endpoint**: malware, screen capture, or someone holding the unlocked device. Disappearing messages cannot stop screenshots, and delete for everyone relies on the other person's app: it cannot recall what they already read, copied or saved, and versions from before this feature ignore it.
 * **JavaScript memory.** Secrets are zeroised where possible, but a garbage-collected runtime cannot guarantee no copies remain.
 * **Not yet supported:** group chats, multiple devices per account, voice/video calls, account recovery (losing the passphrase loses local history, by design).
 * **No independent audit.** The primitives are audited libraries; this protocol composition and code have not been reviewed by a third party.
@@ -206,7 +206,7 @@ sequenceDiagram
 ## Tests
 
 ```bash
-npm test              # 59 unit + integration tests (vitest)
+npm test              # 66 unit + integration tests (vitest)
 npm start &           # then, in another shell:
 npx playwright install chromium   # once, if you don't have it
 npm run e2e           # 12-step test with two real browsers
@@ -215,6 +215,7 @@ npm run e2e           # 12-step test with two real browsers
 * **Protocol (21):** PQXDH agreement, signature/KEM tampering, missing one-time keys, 40-message ping-pong, out-of-order and cross-step delayed delivery, replay rejection, bit-flip rejection with session survival, **PQ downgrade rejection**, skipped-key DoS bound, **forward secrecy**, **post-compromise security** (an attacker holding Bob's full state can read the next message but nothing after healing), state persistence.
 * **Primitives (17):** sealed-sender hiding + impersonation resistance, attachment truncation/reordering/tamper detection, padding, vault wrong-passphrase and slot-swap detection, safety-number symmetry, request-signature forgery/replay/skew.
 * **End to end over a real server (15):** text, receipts, 3 MB video, server-side plaintext scan of the DB and blob store, sealed-sender check on stored envelopes, offline queueing, simultaneous session initiation, WebSocket push, access-key enforcement and block/revoke, disappearing messages, safety numbers, encryption at rest + lock/unlock, prekey exhaustion fallback to the PQ last-resort key, unsigned/forged/replayed request rejection, security headers, account deletion.
+* **Interactions over a real server (7):** replies, reactions (changed, taken back, late arrivals, non-emoji rejected), delete for everyone, refusing to delete someone else's message, a deletion that overtakes its message, no files left behind.
 * **Browser E2E (12 steps):** two isolated Chromium profiles create accounts, exchange an invite, send text, a PNG photo, a WebM video and a PDF, check read receipts, compare safety numbers, inspect the server view, lock/unlock, and assert IndexedDB holds only ciphertext and the page triggers **zero CSP violations**.
 
 ---
