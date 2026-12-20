@@ -34,7 +34,7 @@ import {
 import { formatSafetyNumber, safetyNumber } from '../safety.js';
 import { openEnvelope, sealEnvelope } from '../sealed.js';
 import { createVault, KdfParams, KV, SecureStore, unlockVault, VaultHeader } from '../vault.js';
-import { HttpApi, PreKeyUpload, QueuedEnvelope, ServerView } from './api.js';
+import { ApiError, HttpApi, PreKeyUpload, QueuedEnvelope, ServerView } from './api.js';
 
 // ---------------------------------------------------------------- types
 
@@ -316,12 +316,14 @@ export class ObscuraClient {
 
   /** Go online: keep prekeys topped up, drain the mailbox, subscribe to pushes, start the disappearing-message sweeper. */
   async connect(opts: { realtime?: boolean } = {}): Promise<void> {
+    await this.ensureRegistered();
     await this.maintainPreKeys();
     await this.sync();
     if (opts.realtime !== false && !this.stopRealtime) {
       this.stopRealtime = this.api.connectRealtime({
         onEnvelope: (e) => void this.handleEnvelopes([e]),
         onState: (s) => {
+          if (s === 'offline') void this.ensureRegistered().catch(() => undefined);
           this.online = s === 'online';
           this.emit({ type: 'connection', state: s });
           if (s === 'online') void this.sync().catch(() => undefined);
@@ -330,6 +332,38 @@ export class ObscuraClient {
     }
     if (!this.sweepTimer) this.sweepTimer = setInterval(() => void this.sweepExpired(), 2000);
     await this.sweepExpired();
+  }
+
+  /**
+   * If the relay lost its database (e.g. a host without a persistent disk
+   * restarted), publish this same identity again. The account ID is the hash of
+   * the identity key, so contacts, invite links and sessions stay valid.
+   */
+  private async ensureRegistered(): Promise<void> {
+    await this.mutex.run(async () => {
+      try {
+        await this.api.keyCounts();
+        return;
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401 && e.message === 'unknown account')) throw e;
+      }
+      // A deleted account must stay deleted, including in other open tabs.
+      if (!(await this.kv.get(VAULT_KEY))) return;
+      const upload = await this.generateKeyBatch(OPK_TARGET, PQ_OPK_TARGET);
+      const spk = this.account.spks[0];
+      const lr = this.account.pqLastResort[0];
+      try {
+        await this.api.register({
+          identity: identityToJSON(publicIdentity(this.identity)),
+          accessKeyHash: toB64(sha256(fromB64(this.account.accessKey))),
+          signedPreKey: { id: spk.id, publicKey: spk.pub, signature: spk.sig },
+          pqLastResort: { id: lr.id, publicKey: lr.pub, signature: lr.sig, lastResort: true },
+          ...upload,
+        });
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 409)) throw e; // another tab got there first
+      }
+    });
   }
 
   /** Pull and process everything waiting on the server. */
@@ -352,6 +386,7 @@ export class ObscuraClient {
 
   /** Delete the account from the server and erase every local record. */
   async destroyEverything(): Promise<void> {
+    await this.kv.del(VAULT_KEY); // first, so nothing re-registers this account
     try {
       await this.api.deleteAccount();
     } finally {
