@@ -165,7 +165,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
     reply.header('x-frame-options', 'DENY');
     reply.header('cross-origin-opener-policy', 'same-origin');
     reply.header('cross-origin-resource-policy', 'same-origin');
-    reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
+    reply.header('permissions-policy', 'camera=(), microphone=(self), geolocation=(), payment=(), usb=(), interest-cohort=()');
     if (config.hsts) reply.header('strict-transport-security', 'max-age=63072000; includeSubDomains');
     if (req.url.startsWith('/v1/')) reply.header('cache-control', 'no-store');
     return payload;

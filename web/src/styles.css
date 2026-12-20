@@ -207,6 +207,28 @@ button.quote:hover { background: #14060833; }
 .replying { flex: 1 0 100%; display: flex; align-items: center; gap: .25rem; padding-left: .5rem; margin-bottom: -.2rem; }
 .replying .quote { margin: 0; flex: 1; min-width: 0; border-top: 3px solid var(--gel); }
 :root[data-theme='daylight'] .replying .quote { border-top-color: var(--ink); }
+.recorder { flex: 1 0 100%; display: flex; align-items: center; gap: .75rem; }
+.recorder-live { flex: 1; min-width: 0; min-height: 3.25rem; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .75rem; background: var(--bg); border-bottom: 3px solid var(--red); padding: 0 .9rem; font-weight: 600; }
+.recorder-meter { display: flex; align-items: center; justify-content: flex-end; gap: 2px; height: 2rem; overflow: hidden; }
+.recorder-meter i { flex: 0 1 4px; background: var(--accent-text); }
+.recorder-time { font-variant-numeric: tabular-nums; }
+.compact .recorder { gap: .4rem; }
+.compact .recorder-live { grid-template-columns: 1fr auto; padding: .4rem .5rem; }
+.compact .recorder-meter { display: none; }
+.voice { display: flex; align-items: center; gap: .6rem; width: 18.5rem; max-width: 100%; margin: .15rem 0 .4rem; }
+.voice-play { width: 2.9rem; height: 2.9rem; min-height: 0; flex: none; padding: 0; border: none; border-radius: 50%; background: var(--ink); color: #fff; }
+.voice-track { position: relative; flex: 1; min-width: 0; height: 2.25rem; }
+.voice-track svg { width: 100%; height: 100%; }
+.voice-track rect { fill: currentColor; opacity: .55; }
+.voice-track .done { opacity: 1; }
+.voice-track input { position: absolute; inset: 0; min-height: 0; height: 100%; padding: 0; margin: 0; border: none; background: none; cursor: pointer; appearance: none; }
+.voice-track input::-webkit-slider-thumb { appearance: none; width: 4px; height: 2.25rem; background: currentColor; }
+.voice-track input::-moz-range-thumb { width: 4px; height: 2.25rem; border: none; border-radius: 0; background: currentColor; }
+.voice-track input { color: inherit; }
+.voice-time { font-size: .9375rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.voice-speed { min-height: 2.25rem; min-width: 2.75rem; padding: 0 .3rem; border-color: currentColor; font-size: .9375rem; flex: none; }
+.compact .voice { flex-wrap: wrap; }
+.compact .voice-track { flex: 1 0 60%; }
 .composer-field { flex: 1; min-width: 0; display: grid; gap: .3rem; }
 .timer-note { flex: 1 0 100%; font-size: .9375rem; color: var(--muted); padding-left: .9rem; margin-bottom: -.35rem; }
 .composer textarea { resize: none; max-height: 9rem; background: var(--bg); border-bottom-color: var(--gel); display: block; }

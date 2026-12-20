@@ -20,7 +20,7 @@ const assert = (c, m) => {
   if (!c) throw new Error('ASSERTION FAILED: ' + m);
 };
 
-const browser = await chromium.launch({ executablePath: exe });
+const browser = await chromium.launch({ executablePath: exe, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 
 // Real media to send, produced by the browser itself: a PNG photo and a VP8/WebM video (MediaRecorder).
 let photoBytes, videoBytes;
@@ -62,7 +62,7 @@ let photoBytes, videoBytes;
 }
 
 async function newUser(name, viewport = { width: 1280, height: 800 }) {
-  const ctx = await browser.newContext({ viewport, colorScheme: 'dark', permissions: ['clipboard-read', 'clipboard-write'] });
+  const ctx = await browser.newContext({ viewport, colorScheme: 'dark', permissions: ['clipboard-read', 'clipboard-write', 'microphone'] });
   const page = await ctx.newPage();
   page.on('console', (m) => {
     const t = m.text();
@@ -226,6 +226,22 @@ await menuFor(alice, 'Exactly the point.').click();
 assert((await alice.page.getByRole('button', { name: 'Delete for everyone' }).count()) === 0, "no delete-for-everyone on someone else's message");
 await alice.page.keyboard.press('Escape');
 log('Delete for everyone erases the message on both screens');
+
+// Voice message: record, cancel, send, play
+await bob.page.getByRole('button', { name: 'Record a voice message' }).click();
+await bob.page.getByText('Recording', { exact: true }).waitFor();
+await bob.page.keyboard.press('Escape');
+await bob.page.getByRole('button', { name: 'Record a voice message' }).click();
+await bob.page.getByText('0:02', { exact: true }).waitFor();
+await bob.page.getByRole('button', { name: 'Send voice message' }).click();
+const voice = alice.page.getByRole('group', { name: /^Voice message from Bob, 0:0[23]$/ });
+await voice.waitFor({ timeout: 15000 });
+assert((await alice.page.getByRole('group', { name: /^Voice message from/ }).count()) === 1, 'the cancelled recording was not sent');
+await voice.getByRole('button', { name: 'Play' }).click();
+await alice.page.waitForFunction(() => Number(document.querySelector('.voice input').value) > 0.5);
+await voice.getByRole('button', { name: 'Pause' }).click();
+if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/voice.png` });
+log('Voice message recorded, delivered and played; cancelling sends nothing');
 
 // Inspector
 await alice.page.locator('.bubble-row.in .msg-menu').first().click();

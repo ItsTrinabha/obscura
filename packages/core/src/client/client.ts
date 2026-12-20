@@ -57,7 +57,17 @@ export interface FileInfo {
   mime: string;
   size: number;
   state: 'ready' | 'downloading' | 'error';
+  voice?: VoiceInfo;
 }
+
+/** Shown before the audio is loaded: length in seconds and loudness bars from 0 to 15. */
+export interface VoiceInfo {
+  duration: number;
+  wave: number[];
+}
+
+export const MAX_VOICE_SECONDS = 300;
+export const VOICE_BARS = 32;
 
 export interface CryptoDetails {
   kind: 'prekey' | 'message';
@@ -152,6 +162,7 @@ interface FilePointerJSON {
   size: number;
   name: string;
   mime: string;
+  voice?: { d: number; w: number[] };
 }
 
 export type ClientEvent =
@@ -605,7 +616,7 @@ export class ObscuraClient {
   }
 
   /** Encrypt a file locally, upload only ciphertext, then send the key inside an E2EE message. */
-  async sendFile(contactId: string, data: Uint8Array, name: string, mime: string, replyTo?: string): Promise<Message> {
+  async sendFile(contactId: string, data: Uint8Array, name: string, mime: string, replyTo?: string, voice?: VoiceInfo): Promise<Message> {
     if (data.length > MAX_FILE_BYTES) throw new Error('File is larger than 100 MB');
     const { blob, pointer } = encryptAttachment(data);
     const up = await this.api.uploadBlob(blob);
@@ -619,12 +630,13 @@ export class ObscuraClient {
       size: pointer.size,
       name: name.slice(0, 200),
       mime: mime.slice(0, 100) || 'application/octet-stream',
+      voice: voice && { d: voice.duration, w: voice.wave },
     };
     wipe(pointer.key);
     return this.sendUserMessage(contactId, {
       replyTo,
       file: ptr,
-      local: { fileId, name: ptr.name, mime: ptr.mime, size: ptr.size, state: 'ready' },
+      local: { fileId, name: ptr.name, mime: ptr.mime, size: ptr.size, state: 'ready', voice: cleanVoice(ptr.voice, ptr.mime) },
     });
   }
 
@@ -973,7 +985,7 @@ export class ObscuraClient {
       if (payload.timer !== undefined && payload.timer !== c.timer) c.timer = payload.timer;
       if (payload.file) {
         const f = payload.file;
-        m.file = { fileId: newId(), name: String(f.name), mime: String(f.mime), size: Number(f.size), state: 'downloading' };
+        m.file = { fileId: newId(), name: String(f.name), mime: String(f.mime), size: Number(f.size), state: 'downloading', voice: cleanVoice(f.voice, f.mime) };
         const contactId = senderId;
         after.push(() => this.downloadFile(contactId, m.id, f, m.file!.fileId));
       }
@@ -1081,6 +1093,14 @@ function cryptoDetails(kind: 'prekey' | 'message', info: MessageInfo, wire: Uint
     envelopeBytes: wire.length,
     envelopeHead: toB64(wire.subarray(0, 48)),
   };
+}
+
+/** Voice details arrive from the peer too: keep only sane numbers, and only on audio. */
+function cleanVoice(v: unknown, mime: unknown): VoiceInfo | undefined {
+  const { d, w } = (v ?? {}) as { d?: unknown; w?: unknown };
+  if (typeof mime !== 'string' || !mime.startsWith('audio/') || !Array.isArray(w) || typeof d !== 'number' || !(d > 0)) return undefined;
+  const wave = Array.from({ length: VOICE_BARS }, (_, i) => Math.max(0, Math.min(15, Math.round(Number(w[i])) || 0)));
+  return { duration: Math.min(d, MAX_VOICE_SECONDS), wave };
 }
 
 /** Reactions arrive from the peer: accept a single short emoji and nothing else. */

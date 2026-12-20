@@ -14,6 +14,8 @@ export function formatBytes(n: number): string {
 
 export const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+export const duration = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
 export function dayLabel(ts: number, now = Date.now()): string {
   const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
   const days = Math.round((midnight(now) - midnight(ts)) / 86_400_000);
@@ -29,6 +31,7 @@ export const listTime = (ts: number) => (dayLabel(ts) === 'Today' ? clock(ts) : 
 export function summary(m: Message): string {
   if (m.deleted) return 'Message deleted';
   const f = m.file;
+  if (f?.voice) return `Voice message, ${duration(f.voice.duration)}`;
   const kind = f && (INLINE_IMAGE.test(f.mime) ? 'Photo' : INLINE_VIDEO.test(f.mime) ? 'Video' : INLINE_AUDIO.test(f.mime) ? 'Audio' : f.name);
   return m.text ?? kind ?? '';
 }

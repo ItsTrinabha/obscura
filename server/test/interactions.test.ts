@@ -93,6 +93,26 @@ it('delete for everyone erases text, reactions and unread count on both devices'
   await expect(b.react(a.accountId, m.id, '👍')).rejects.toThrow('no longer here');
 });
 
+it('voice messages carry their length and waveform, and bad values are cleaned', async () => {
+  const { a, b, find } = await couple();
+  const wave = Array.from({ length: 32 }, (_, i) => i % 16);
+  const audio = randomBytes(9000);
+  const m = await a.sendFile(b.accountId, audio, 'Voice message.webm', 'audio/webm', undefined, { duration: 24.5, wave });
+  await b.sync();
+  const got = (await find(b, a, m.id))!.file!;
+  expect(got).toMatchObject({ state: 'ready', voice: { duration: 24.5, wave } });
+  expect(await b.getFile(got.fileId)).toEqual(audio);
+  const file = { blob: 'x', del: 'x', key: 'x', digest: 'x', size: 1, name: 'v', mime: 'audio/webm' };
+  await raw(a).sendPayload(b.accountId, { t: 'msg', id: 'v1', ts: 1, file: { ...file, voice: { d: 1e9, w: [99, -5, 'x'] } } });
+  await raw(a).sendPayload(b.accountId, { t: 'msg', id: 'v2', ts: 1, file: { ...file, mime: 'text/html', voice: { d: 5, w: [] } } });
+  await b.sync();
+  const v1 = (await find(b, a, 'v1'))!.file!.voice!;
+  expect(v1.duration).toBe(300);
+  expect(v1.wave).toHaveLength(32);
+  expect(v1.wave.slice(0, 3)).toEqual([15, 0, 0]);
+  expect((await find(b, a, 'v2'))!.file!.voice).toBeUndefined();
+});
+
 it('nobody can delete a message they did not write', async () => {
   const { a, b, find } = await couple();
   const m = await a.sendText(b.accountId, 'keep this');

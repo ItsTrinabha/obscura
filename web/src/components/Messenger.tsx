@@ -3,7 +3,8 @@ import type { ClientEvent, Contact, Message, ObscuraClient } from '@obscura/core
 import { formatDuration, MAX_FILE_BYTES } from '@obscura/core';
 import { clock, dayLabel, fadesIn, formatBytes, INLINE_AUDIO, INLINE_IMAGE, INLINE_VIDEO, listTime, previewText, reactionName, summary } from '../format';
 import type { Prefs } from '../prefs';
-import { Alert, Back, Check, CheckCheck, Clock, Close, Dots, File as FileIcon, Gear, Lock, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
+import { Alert, Back, Check, CheckCheck, Clock, Close, Dots, File as FileIcon, Gear, Lock, Mic, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
+import { canRecord, VoicePlayer, VoiceRecorder } from './Voice';
 import { colourClass, KeyPattern, Perforations } from './KeyPattern';
 import { AddContactModal, ChatOptionsModal, DisplayModal, InspectorModal, InviteModal, MessageModal, NewChatModal, SafetyModal, SecurityModal } from './Modals';
 
@@ -325,6 +326,7 @@ function Chat(props: {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [drag, setDrag] = useState(false);
+  const [recording, setRecording] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -332,6 +334,7 @@ function Chat(props: {
   const lastTop = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const micButton = useRef<HTMLButtonElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   const compact = useCompact(pane, props.prefs.size);
   const now = useNow(messages);
@@ -425,6 +428,20 @@ function Chat(props: {
       } finally {
         setSending(false);
       }
+    }
+  }
+
+  async function sendVoice(clip: { data: Uint8Array; name: string; mime: string; duration: number; wave: number[] }) {
+    const re = replying?.id;
+    setRecording(false);
+    props.onCancelReply();
+    setSending(true);
+    try {
+      await client.sendFile(contact.id, clip.data, clip.name, clip.mime, re, { duration: clip.duration, wave: clip.wave });
+    } catch (e) {
+      props.onToast((e as Error).message);
+    } finally {
+      setSending(false);
     }
   }
 
@@ -526,7 +543,19 @@ function Chat(props: {
             </button>
           </div>
         )}
+        {recording && (
+          <VoiceRecorder
+            onDone={(clip) => void sendVoice(clip)}
+            onCancel={(why) => {
+              setRecording(false);
+              if (why) props.onToast(why);
+              setTimeout(() => micButton.current?.focus());
+            }}
+          />
+        )}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && void sendFiles(e.target.files).then(() => (e.target.value = ''))} />
+        {!recording && (
+          <>
         <button className="icon" onClick={() => fileInput.current?.click()} aria-label="Attach photo, video or file" disabled={closed}>
           <Paperclip size={26} />
         </button>
@@ -548,9 +577,17 @@ function Chat(props: {
             }}
           />
         </div>
-        <button className="shutter send" onClick={send} disabled={!text.trim() || sending} aria-label="Send">
-          <Send size={26} />
-        </button>
+        {text.trim() || !canRecord() ? (
+          <button className="shutter send" onClick={send} disabled={!text.trim() || sending} aria-label="Send">
+            <Send size={26} />
+          </button>
+        ) : (
+          <button ref={micButton} className="shutter send" onClick={() => setRecording(true)} disabled={closed || sending} aria-label="Record a voice message">
+            <Mic />
+          </button>
+        )}
+          </>
+        )}
       </footer>
     </div>
   );
@@ -638,7 +675,8 @@ function Bubble(props: { client: ObscuraClient; message: Message; from: string; 
             {m.file.state === 'error' && <div className="failed">Could not download or verify {m.file.name}</div>}
             {url && INLINE_IMAGE.test(mime) && <img src={url} alt={`Photo: ${m.file.name}`} />}
             {url && INLINE_VIDEO.test(mime) && <video src={url} controls playsInline aria-label={`Video: ${m.file.name}`} />}
-            {url && INLINE_AUDIO.test(mime) && <audio src={url} controls aria-label={`Audio: ${m.file.name}`} />}
+            {url && m.file.voice && <VoicePlayer url={url} voice={m.file.voice} from={m.dir === 'out' ? 'you' : props.from} />}
+            {url && !m.file.voice && INLINE_AUDIO.test(mime) && <audio src={url} controls aria-label={`Audio: ${m.file.name}`} />}
             {url && !inline && (
               <a className="file" href={url} download={m.file.name}>
                 <FileIcon /> <span>{m.file.name}</span> <em>{formatBytes(m.file.size)}</em>

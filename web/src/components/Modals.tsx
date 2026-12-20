@@ -359,7 +359,7 @@ export function MessageModal(props: { client: ObscuraClient; message: Message; c
   const fail = (e: unknown) => props.onToast((e as Error).message);
   return (
     <Modal title="Message" onClose={props.onClose}>
-      <p className="quoted">{m.text ?? m.file?.name ?? summary(m)}</p>
+      <p className="quoted">{m.text ?? (m.file?.voice ? summary(m) : m.file?.name) ?? summary(m)}</p>
       {canTalk && (
         <div className="reactions-bar" role="group" aria-label="React">
           {REACTIONS.map((e) => (
