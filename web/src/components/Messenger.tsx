@@ -42,6 +42,7 @@ export function Messenger(props: { client: ObscuraClient; pendingInvite: string 
         if (e.type === 'message' && e.message.dir === 'in' && document.visibilityState === 'visible') void client.markRead(e.contactId);
       }
     });
+    setOnline(client.online); // it may have connected between first render and this subscription
     return () => {
       off();
     };

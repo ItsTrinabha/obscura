@@ -323,7 +323,8 @@ export class ObscuraClient {
       this.stopRealtime = this.api.connectRealtime({
         onEnvelope: (e) => void this.handleEnvelopes([e]),
         onState: (s) => {
-          if (s === 'offline') void this.ensureRegistered().catch(() => undefined);
+          // stopRealtime is null once locked: the keys are wiped, so there is nothing to sign with.
+          if (s === 'offline' && this.stopRealtime) void this.ensureRegistered().catch(() => undefined);
           this.online = s === 'online';
           this.emit({ type: 'connection', state: s });
           if (s === 'online') void this.sync().catch(() => undefined);
