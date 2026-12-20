@@ -3,6 +3,8 @@ import { ObscuraClient } from '@obscura/core';
 import { IdbKV } from './idb';
 import { Welcome } from './components/Welcome';
 import { Messenger } from './components/Messenger';
+import { KeyReveal } from './components/KeyReveal';
+import { usePrefs } from './prefs';
 
 const kv = new IdbKV();
 const AUTO_LOCK_MS = 10 * 60_000;
@@ -15,6 +17,9 @@ export function App() {
   const [client, setClient] = useState<ObscuraClient | null>(null);
   const [hasAccount, setHasAccount] = useState<boolean | null>(null);
   const [pendingInvite, setPendingInvite] = useState<string | null>(readInviteFromHash);
+  const [reveal, setReveal] = useState(false);
+  const [startWithInvite, setStartWithInvite] = useState(false);
+  const [prefs, setPrefs] = usePrefs();
   const lastActivity = useRef(Date.now());
 
   useEffect(() => {
@@ -33,6 +38,8 @@ export function App() {
   }, [pendingInvite]);
 
   const lock = useCallback(() => {
+    setReveal(false);
+    setStartWithInvite(false);
     setClient((c) => {
       c?.lock();
       return null;
@@ -62,9 +69,10 @@ export function App() {
         kv={kv}
         hasAccount={hasAccount}
         invitePending={!!pendingInvite}
-        onReady={(c) => {
+        onReady={(c, isNew) => {
           lastActivity.current = Date.now();
           setHasAccount(true);
+          setReveal(isNew);
           setClient(c);
         }}
         onErased={() => setHasAccount(false)}
@@ -72,9 +80,26 @@ export function App() {
     );
   }
 
+  if (reveal) {
+    return (
+      <KeyReveal
+        accountId={client.accountId}
+        invitePending={!!pendingInvite}
+        onInvite={() => {
+          setStartWithInvite(true);
+          setReveal(false);
+        }}
+        onContinue={() => setReveal(false)}
+      />
+    );
+  }
+
   return (
     <Messenger
       client={client}
+      prefs={prefs}
+      setPrefs={setPrefs}
+      startWithInvite={startWithInvite}
       pendingInvite={pendingInvite}
       clearInvite={() => setPendingInvite(null)}
       onLock={lock}

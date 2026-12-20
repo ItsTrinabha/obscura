@@ -135,8 +135,12 @@ For real use, choose a paid plan and mount a disk at `/data`.
 | ![Server view](docs/screenshots/server-view.png) | ![Invite](docs/screenshots/invite.png) |
 | **Security center** | **Mobile** |
 | ![Security center](docs/screenshots/security.png) | <img src="docs/screenshots/mobile.png" width="260"> |
+| **Key pattern** | **Locked** |
+| ![Key pattern](docs/screenshots/key.png) | ![Locked](docs/screenshots/locked.png) |
 
-Every message has a lock icon that opens the **encryption inspector**: the ratchet step, chain counter, whether a post-quantum step happened, and the exact bytes the server saw. The **Security center** fetches the server's complete record about you, so anyone can check the "the server knows nothing" claim for themselves.
+Every contact has a **key pattern**: a picture and colour derived from their account ID, which is the hash of their identity key. It helps you recognise people at a glance; it is not a replacement for comparing safety numbers.
+
+The menu on each message opens the **encryption inspector**: the ratchet step, chain counter, whether a post-quantum step happened, and the exact bytes the server saw. The **Security center** fetches the server's complete record about you, so anyone can check the "the server knows nothing" claim for themselves.
 
 ---
 
@@ -202,7 +206,7 @@ sequenceDiagram
 ## Tests
 
 ```bash
-npm test              # 56 unit + integration tests (vitest)
+npm test              # 59 unit + integration tests (vitest)
 npm start &           # then, in another shell:
 npx playwright install chromium   # once, if you don't have it
 npm run e2e           # 12-step test with two real browsers

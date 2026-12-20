@@ -1,28 +1,45 @@
-import { ReactNode, useEffect, useMemo, useState } from 'react';
+import { ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import type { Contact, Message, ObscuraClient, ServerView } from '@obscura/core';
-import { DEFAULT_KDF, fromB64, toHex } from '@obscura/core';
-import { ShieldCheck } from './Icons';
-import { formatBytes } from './Messenger';
+import { DEFAULT_KDF, formatDuration, fromB64, toHex } from '@obscura/core';
+import { Block, Close, Copy, Download, LinkIcon, Lock, Pencil, QR, ShieldCheck, Trash } from './Icons';
+import { KeyPattern, Perforations } from './KeyPattern';
+import { formatBytes, TIMERS } from '../format';
+import { Prefs, SIZES } from '../prefs';
 
-function Modal(props: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+/** Native <dialog>: the browser traps focus, makes the page behind inert and handles Escape. */
+export function Modal(props: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && props.onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [props]);
+    const d = ref.current!;
+    if (!d.open) d.showModal();
+    return () => d.close();
+  }, []);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div className={`modal ${props.wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={props.title}>
+    <dialog
+      ref={ref}
+      className={`modal ${props.wide ? 'wide' : ''}`}
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        props.onClose();
+      }}
+      // Browsers may skip "cancel" and close directly, e.g. on a repeated Escape.
+      onClose={() => !ref.current?.open && props.onClose()}
+      onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}
+    >
+      <div className="modal-inner">
+        <Perforations />
         <header>
-          <h3>{props.title}</h3>
+          <h2 id={titleId}>{props.title}</h2>
           <button className="icon" onClick={props.onClose} aria-label="Close">
-            ✕
+            <Close />
           </button>
         </header>
         <div className="modal-body">{props.children}</div>
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -49,7 +66,10 @@ export function InviteModal(props: { client: ObscuraClient; onClose: () => void 
         Anyone with this link can start an encrypted chat with you. Nobody else can even deliver a message to you: the
         server requires the secret access key inside the link.
       </p>
-      <QrCode text={link} />
+      <div className="invite-cards">
+        <KeyPattern id={props.client.accountId} lit label="Your key pattern" />
+        <QrCode text={link} />
+      </div>
       <div className="copy-row">
         <input readOnly value={link} onFocus={(e) => e.target.select()} aria-label="Invite link" />
         <button
@@ -115,7 +135,7 @@ export function AddContactModal(props: { client: ObscuraClient; initialLink?: st
         <button className="primary" disabled={busy || !link.trim()}>
           {busy ? 'Running PQXDH key agreement…' : 'Start encrypted chat'}
         </button>
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
       </form>
     </Modal>
   );
@@ -146,7 +166,7 @@ export function SafetyModal(props: { client: ObscuraClient; contact: Contact; on
           </div>
           <QrCode text={`obscura-safety:${sn.digits}`} />
           <input placeholder="Or paste the number they sent you to compare" value={compare} onChange={(e) => setCompare(e.target.value)} aria-label="Compare safety number" />
-          {cleaned.length === 60 && (cleaned === sn.digits ? <p className="ok">They match.</p> : <p className="error">They do NOT match. Do not trust this conversation.</p>)}
+          {cleaned.length === 60 && (cleaned === sn.digits ? <p className="ok" role="status">They match.</p> : <p className="error" role="alert">They do NOT match. Do not trust this conversation.</p>)}
           <button
             className={verified ? '' : 'primary'}
             onClick={async () => {
@@ -186,13 +206,13 @@ export function InspectorModal(props: { client: ObscuraClient; message: Message;
         <tbody>
           {rows.map(([k, v]) => (
             <tr key={k}>
-              <th>{k}</th>
+              <th scope="row">{k}</th>
               <td>{v}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <h4>What the server saw</h4>
+      <h3>What the server saw</h3>
       <ul className="seen">
         <li>
           Recipient: <code>{props.message.dir === 'out' ? props.contact.id : props.client.accountId}</code>
@@ -215,13 +235,13 @@ export function SecurityModal(props: { client: ObscuraClient; onClose: () => voi
   return (
     <Modal title="Security center" onClose={props.onClose} wide>
       <nav className="tabs">
-        <button className={tab === 'protocol' ? 'on' : ''} onClick={() => setTab('protocol')}>
+        <button aria-pressed={tab === 'protocol'} className={tab === 'protocol' ? 'on' : ''} onClick={() => setTab('protocol')}>
           Protocol
         </button>
-        <button className={tab === 'server' ? 'on' : ''} onClick={() => setTab('server')}>
+        <button aria-pressed={tab === 'server'} className={tab === 'server' ? 'on' : ''} onClick={() => setTab('server')}>
           What the server knows
         </button>
-        <button className={tab === 'device' ? 'on' : ''} onClick={() => setTab('device')}>
+        <button aria-pressed={tab === 'device'} className={tab === 'device' ? 'on' : ''} onClick={() => setTab('device')}>
           This device
         </button>
       </nav>
@@ -265,7 +285,7 @@ export function SecurityModal(props: { client: ObscuraClient; onClose: () => voi
       {tab === 'server' && (
         <>
           <p>This is the complete record the server holds for your account, fetched live:</p>
-          {err && <p className="error">{err}</p>}
+          {err && <p className="error" role="alert">{err}</p>}
           <pre className="json">{view ? JSON.stringify(view, null, 2) : 'Loading…'}</pre>
         </>
       )}
@@ -274,17 +294,17 @@ export function SecurityModal(props: { client: ObscuraClient; onClose: () => voi
           <table className="kv">
             <tbody>
               <tr>
-                <th>Your ID</th>
+                <th scope="row">Your ID</th>
                 <td className="mono">{props.client.accountId}</td>
               </tr>
               <tr>
-                <th>Vault</th>
+                <th scope="row">Vault</th>
                 <td>
                   Argon2id, {DEFAULT_KDF.memoryKiB / 1024} MiB, {DEFAULT_KDF.iterations} passes → XChaCha20-Poly1305
                 </td>
               </tr>
               <tr>
-                <th>Auto-lock</th>
+                <th scope="row">Auto-lock</th>
                 <td>After 10 minutes of inactivity</td>
               </tr>
             </tbody>
@@ -305,6 +325,196 @@ export function SecurityModal(props: { client: ObscuraClient; onClose: () => voi
           </button>
         </div>
       )}
+    </Modal>
+  );
+}
+
+export function NewChatModal(props: { onInvite: () => void; onAdd: () => void; onClose: () => void }) {
+  return (
+    <Modal title="New chat" onClose={props.onClose}>
+      <div className="menu-list">
+        <button onClick={props.onInvite}>
+          <QR size={24} />
+          <span>
+            <b>Invite someone</b>
+            Show your QR code or send your link
+          </span>
+        </button>
+        <button onClick={props.onAdd}>
+          <LinkIcon size={24} />
+          <span>
+            <b>I have an invite</b>
+            Paste a link someone sent you
+          </span>
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function MessageModal(props: { client: ObscuraClient; message: Message; contact: Contact; onClose: () => void; onInspect: () => void; onToast: (s: string) => void }) {
+  const { client, message: m, contact } = props;
+  const fail = (e: unknown) => props.onToast((e as Error).message);
+  return (
+    <Modal title="Message" onClose={props.onClose}>
+      <p className="quoted">{m.text ?? m.file?.name}</p>
+      <div className="menu-list">
+        {m.text && (
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(m.text!).then(() => props.onToast('Copied'), () => props.onToast('Your browser blocked copying'));
+              props.onClose();
+            }}
+          >
+            <Copy /> Copy text
+          </button>
+        )}
+        {m.file?.state === 'ready' && (
+          <button
+            onClick={async () => {
+              try {
+                const data = await client.getFile(m.file!.fileId);
+                if (!data) throw new Error('This file is no longer on this device');
+                const url = URL.createObjectURL(new Blob([data.slice().buffer], { type: 'application/octet-stream' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = m.file!.name;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 10_000);
+                props.onClose();
+              } catch (e) {
+                fail(e);
+              }
+            }}
+          >
+            <Download /> Save to this device
+          </button>
+        )}
+        {m.crypto && (
+          <button onClick={props.onInspect}>
+            <Lock size={22} /> How this was encrypted
+          </button>
+        )}
+        <button
+          className="danger"
+          onClick={async () => {
+            if (!confirm(`Delete this message from your device? ${contact.name} will still have their copy.`)) return;
+            await client.deleteMessage(contact.id, m.id).catch(fail);
+            props.onClose();
+          }}
+        >
+          <Trash /> Delete for me
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function ChatOptionsModal(props: { client: ObscuraClient; contact: Contact; onClose: () => void; onSafety: () => void; onToast: (s: string) => void }) {
+  const { client, contact } = props;
+  const fail = (e: unknown) => props.onToast((e as Error).message);
+  return (
+    <Modal title={contact.name} onClose={props.onClose}>
+      <label className="field">
+        Disappearing messages
+        <select value={contact.timer} disabled={contact.blocked || !contact.accessKey} onChange={(e) => void client.setTimer(contact.id, Number(e.target.value)).catch(fail)}>
+          {TIMERS.map((t) => (
+            <option key={t} value={t}>
+              {t ? `Fade after ${formatDuration(t)}` : 'Off'}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="menu-list">
+        <button onClick={props.onSafety}>
+          <ShieldCheck size={22} /> {contact.verified ? 'Safety number' : 'Verify safety number'}
+        </button>
+        <button
+          onClick={async () => {
+            const name = prompt('Rename contact', contact.name);
+            if (name?.trim()) await client.renameContact(contact.id, name.trim()).catch(fail);
+          }}
+        >
+          <Pencil /> Rename
+        </button>
+        {!contact.blocked && (
+          <button
+            className="danger"
+            onClick={async () => {
+              if (!confirm(`Block ${contact.name}? Your access key is rotated, so they can no longer deliver anything to you.`)) return;
+              try {
+                await client.blockContact(contact.id);
+                props.onToast(`${contact.name} is blocked and their access is revoked.`);
+                props.onClose();
+              } catch (e) {
+                fail(e);
+              }
+            }}
+          >
+            <Block /> Block and revoke access
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function Toggle(props: { label: string; help: string; on: boolean; onChange: (on: boolean) => void }) {
+  const help = useId();
+  const label = useId();
+  return (
+    <button type="button" role="switch" aria-checked={props.on} aria-labelledby={label} aria-describedby={help} className="toggle" onClick={() => props.onChange(!props.on)}>
+      <span>
+        <b id={label}>{props.label}</b>
+        <span id={help}>{props.help}</span>
+      </span>
+      <i aria-hidden="true" />
+    </button>
+  );
+}
+
+export function DisplayModal(props: { prefs: Prefs; setPrefs: (p: Partial<Prefs>) => void; onClose: () => void }) {
+  const { prefs, setPrefs } = props;
+  const themes: [Prefs['theme'], string][] = [
+    ['system', 'Match device'],
+    ['darkroom', 'Darkroom'],
+    ['daylight', 'Daylight'],
+  ];
+  return (
+    <Modal title="Display" onClose={props.onClose}>
+      <div className="preview c-yellow" aria-hidden="true">
+        <div className="bubble-row in"><div className="bubble">Can you read this?</div></div>
+        <div className="bubble-row out"><div className="bubble">Yes, easily</div></div>
+      </div>
+      <div className="sizer">
+        <button onClick={() => setPrefs({ size: Math.max(0, prefs.size - 1) })} disabled={prefs.size === 0} aria-label="Smaller text">
+          A
+        </button>
+        <div role="status">
+          Text size: {SIZES[prefs.size].label}
+          <span className="steps" aria-hidden="true">
+            {SIZES.map((s, i) => (
+              <i key={s.label} className={i <= prefs.size ? 'on' : ''} />
+            ))}
+          </span>
+        </div>
+        <button className="larger" onClick={() => setPrefs({ size: Math.min(SIZES.length - 1, prefs.size + 1) })} disabled={prefs.size === SIZES.length - 1} aria-label="Larger text">
+          A
+        </button>
+      </div>
+      <div className="themes" role="group" aria-label="Theme">
+        {themes.map(([value, label]) => (
+          <button key={value} className={`t-${value}`} aria-pressed={prefs.theme === value} onClick={() => setPrefs({ theme: value })}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div>
+        <Toggle label="Hide previews" help="The chat list shows names only" on={prefs.hidePreviews} onChange={(hidePreviews) => setPrefs({ hidePreviews })} />
+        <Toggle label="Words for message status" help="Sent, delivered and read instead of ticks" on={prefs.statusWords} onChange={(statusWords) => setPrefs({ statusWords })} />
+        <Toggle label="Reduce motion" help="No developing effect on new messages" on={prefs.reduceMotion} onChange={(reduceMotion) => setPrefs({ reduceMotion })} />
+        <Toggle label="Plain colours" help="One colour for every chat" on={prefs.plainColours} onChange={(plainColours) => setPrefs({ plainColours })} />
+      </div>
     </Modal>
   );
 }

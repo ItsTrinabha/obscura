@@ -21,3 +21,20 @@ export const Alert = ({ size = 14 }: P) => svg(size, <><circle cx="12" cy="12" r
 export const File = ({ size = 22 }: P) => svg(size, <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></>);
 export const Back = ({ size = 20 }: P) => svg(size, <path d="m15 18-6-6 6-6" />);
 export const More = ({ size = 18 }: P) => svg(size, <><circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" /></>);
+export const Dots = ({ size = 20 }: P) => svg(size, <><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>);
+export const Close = ({ size = 22 }: P) => svg(size, <path d="M6 6l12 12M18 6 6 18" />);
+export const Gear = ({ size = 22 }: P) => svg(size, <><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></>);
+export const Copy = ({ size = 22 }: P) => svg(size, <><rect x="9" y="9" width="11" height="11" /><path d="M5 15V4h11" /></>);
+export const Trash = ({ size = 22 }: P) => svg(size, <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />);
+export const Download = ({ size = 22 }: P) => svg(size, <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />);
+export const Pencil = ({ size = 22 }: P) => svg(size, <path d="M4 20h4L20 8l-4-4L4 16z" />);
+export const Block = ({ size = 22 }: P) => svg(size, <><circle cx="12" cy="12" r="9" /><path d="m6 6 12 12" /></>);
+export const LinkIcon = ({ size = 22 }: P) => svg(size, <path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1" />);
+export const Shutter = ({ size = 30 }: P) =>
+  svg(
+    size,
+    <>
+      <circle cx="12" cy="12" r="9.500" />
+      <path d="M21.500 12 11.300 16.100M16.800 20.200 8.100 13.500M7.300 20.200 8.800 9.300M2.500 12l10.200-4.100M7.300 3.800l8.600 6.700M16.800 3.800l-1.600 10.900" />
+    </>,
+  );

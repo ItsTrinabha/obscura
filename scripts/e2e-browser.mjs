@@ -2,7 +2,7 @@
  * Browser end-to-end test: two isolated Chromium profiles (Alice and Bob) use
  * the real web app against a running server. Verifies account creation,
  * invite links, text, photo and video delivery, receipts, safety numbers,
- * lock/unlock, and that the page never violates its Content-Security-Policy.
+ * lock/unlock, keyboard use, large text, and that the page never violates its Content-Security-Policy.
  * Also captures the README screenshots.
  *
  *   BASE_URL=http://localhost:8080 node scripts/e2e-browser.mjs [--screenshots]
@@ -74,22 +74,26 @@ async function newUser(name, viewport = { width: 1280, height: 800 }) {
 }
 
 async function register(u, passphrase) {
-  await u.page.getByPlaceholder('Display name').fill(u.name);
-  await u.page.getByPlaceholder('Passphrase to encrypt this device').fill(passphrase);
-  await u.page.getByPlaceholder('Repeat passphrase').fill(passphrase);
-  await u.page.getByRole('button', { name: 'Create secure account' }).click();
-  await u.page.getByText('Connected, end-to-end encrypted').waitFor({ timeout: 30000 });
+  await u.page.getByLabel('Your name').fill(u.name);
+  await u.page.getByLabel('Passphrase', { exact: true }).fill(passphrase);
+  await u.page.getByLabel('Passphrase again').fill(passphrase);
+  await u.page.getByRole('button', { name: 'Create my key' }).click();
+  await u.page.getByRole('img', { name: 'Your key pattern' }).waitFor({ timeout: 30000 });
+  if (SHOTS && u.name === 'Alice') await u.page.screenshot({ path: `${shotDir}/key.png` });
+  await u.page.getByRole('button', { name: /Skip for now|Open your invite/ }).click();
+  await u.page.getByText('connected', { exact: true }).waitFor({ timeout: 30000 });
 }
 
 console.log('Obscura browser E2E against', BASE);
 const alice = await newUser('Alice');
 await alice.page.goto(BASE);
-await alice.page.getByText('Create secure account').waitFor();
+await alice.page.getByRole('button', { name: 'Create my key' }).waitFor();
 if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/welcome.png` });
 await register(alice, 'correct horse battery staple 42');
 log('Alice created an account (keys generated in-browser, vault sealed with Argon2id)');
 
-await alice.page.getByRole('button', { name: /Invite/ }).click();
+await alice.page.getByRole('button', { name: 'New chat' }).click();
+await alice.page.getByRole('button', { name: /Invite someone/ }).click();
 const link = await alice.page.getByLabel('Invite link').inputValue();
 assert(/#\/invite\/[a-z2-7]{32}\./.test(link), 'invite link format');
 if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/invite.png` });
@@ -104,28 +108,41 @@ await bob.page.getByRole('button', { name: 'Start encrypted chat' }).click();
 await bob.page.getByText('Verify safety number').waitFor();
 log('Bob opened the invite, created an account and ran PQXDH with Alice');
 
-await alice.page.getByText('Bob', { exact: true }).first().waitFor({ timeout: 15000 });
-await alice.page.getByText('Bob', { exact: true }).first().click();
+const bobChat = alice.page.getByRole('button', { name: /^Bob/ });
+await bobChat.waitFor({ timeout: 15000 });
 log('Alice sees Bob appear in real time (sealed-sender hello over WebSocket)');
 
-await alice.page.getByPlaceholder('Encrypted message').fill('Hi Bob! This is end-to-end encrypted with post-quantum keys.');
+// Keyboard only: open the chat and land in the message box; dialogs close with Escape and return focus.
+await bobChat.focus();
 await alice.page.keyboard.press('Enter');
-await bob.page.getByText('Hi Bob! This is end-to-end encrypted with post-quantum keys.').waitFor({ timeout: 15000 });
+await alice.page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Message Bob');
+const options = alice.page.getByRole('button', { name: 'Chat options' });
+await options.focus();
+await alice.page.keyboard.press('Enter');
+await alice.page.getByRole('dialog', { name: 'Bob' }).waitFor();
+await alice.page.keyboard.press('Escape');
+await alice.page.getByRole('dialog').waitFor({ state: 'detached' });
+await alice.page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Chat options');
+log('Chats and dialogs work with the keyboard alone, and focus returns where it was');
+
+await alice.page.getByLabel(/^Message (Bob|Alice)$/).fill('Hi Bob! This is end-to-end encrypted with post-quantum keys.');
+await alice.page.keyboard.press('Enter');
+await bob.page.getByRole('log').getByText('Hi Bob! This is end-to-end encrypted with post-quantum keys.').waitFor({ timeout: 15000 });
 log('Text message delivered and decrypted');
 
-await bob.page.getByPlaceholder('Encrypted message').fill('Got it. Sending you a photo and a video.');
+await bob.page.getByLabel(/^Message (Bob|Alice)$/).fill('Got it. Sending you a photo and a video.');
 await bob.page.keyboard.press('Enter');
-await alice.page.getByText('Got it. Sending you a photo and a video.').waitFor({ timeout: 15000 });
+await alice.page.getByRole('log').getByText('Got it. Sending you a photo and a video.').waitFor({ timeout: 15000 });
 
 // Photo: a real PNG (a screenshot of Alice's own screen), sent through the file picker.
 const png = photoBytes;
 await bob.page.locator('input[type=file]').setInputFiles({ name: 'sunset.png', mimeType: 'image/png', buffer: png });
 await bob.page.locator('input[type=file]').setInputFiles({ name: 'timelapse.webm', mimeType: 'video/webm', buffer: videoBytes });
 await bob.page.locator('input[type=file]').setInputFiles({ name: 'notes.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% Obscura test document\n') });
-await alice.page.locator('.bubble img[alt="sunset.png"]').waitFor({ timeout: 30000 });
+await alice.page.locator('.bubble img[alt="Photo: sunset.png"]').waitFor({ timeout: 30000 });
 await alice.page.locator('.bubble video').waitFor({ timeout: 30000 });
-await alice.page.getByText('notes.pdf').waitFor({ timeout: 30000 });
-const imgOk = await alice.page.locator('.bubble img[alt="sunset.png"]').evaluate((img) => img.complete && img.naturalWidth > 0);
+await alice.page.getByRole('log').getByText('notes.pdf').waitFor({ timeout: 30000 });
+const imgOk = await alice.page.locator('.bubble img[alt="Photo: sunset.png"]').evaluate((img) => img.complete && img.naturalWidth > 0);
 assert(imgOk, 'image decoded and rendered');
 const videoOk = await alice.page.locator('.bubble video').evaluate(
   (v) => new Promise((res) => (v.readyState >= 1 ? res(v.duration > 0) : v.addEventListener('loadedmetadata', () => res(v.duration > 0), { once: true }))),
@@ -133,11 +150,42 @@ const videoOk = await alice.page.locator('.bubble video').evaluate(
 assert(videoOk, 'video decoded and playable');
 log(`Photo (${png.length} B), video (${videoBytes.length} B) and PDF delivered, decrypted and rendered`);
 
-await alice.page.getByPlaceholder('Encrypted message').fill('Beautiful. The server only ever saw ciphertext.');
+await alice.page.getByLabel(/^Message (Bob|Alice)$/).fill('Beautiful. The server only ever saw ciphertext.');
 await alice.page.keyboard.press('Enter');
-await bob.page.getByText('Beautiful. The server only ever saw ciphertext.').waitFor();
+await bob.page.getByRole('log').getByText('Beautiful. The server only ever saw ciphertext.').waitFor();
 await alice.page.locator('.bubble-row.out').last().locator('.read').waitFor({ timeout: 15000 });
 log('Read receipt (also end-to-end encrypted) came back');
+
+// Re-open the chat: it must end up at the newest message even though the photo decodes late.
+const atEnd = () => alice.page.waitForFunction(() => {
+  const m = document.querySelector('.messages'), i = m?.querySelector('img');
+  return i?.naturalWidth && m.scrollHeight > m.clientHeight && m.scrollHeight - m.scrollTop - m.clientHeight < 4;
+});
+await alice.page.setViewportSize({ width: 390, height: 844 });
+await alice.page.getByRole('button', { name: 'Back to chats' }).click();
+await bobChat.click();
+await atEnd();
+log('Opening a chat with media scrolls to the newest message');
+
+// Largest text on a phone: nothing may spill sideways.
+await alice.page.getByRole('button', { name: 'Back to chats' }).click();
+await alice.page.getByRole('button', { name: 'Display' }).click();
+for (let i = 0; i < 3; i++) await alice.page.getByRole('button', { name: 'Larger text' }).click();
+await alice.page.getByText('Text size: Largest').waitFor();
+await alice.page.keyboard.press('Escape');
+const fits = () => alice.page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.strips, .messages, .composer, .chat-head')].every((e) => e.scrollWidth <= e.clientWidth + 1));
+assert(await fits(), 'chat list fits at the largest text size');
+assert((await alice.page.locator('.strip-main').first().evaluate((e) => getComputedStyle(e).flexDirection)) === 'column', 'chat list switches to its large-text layout');
+await bobChat.click();
+await atEnd();
+assert(await fits(), 'conversation fits at the largest text size');
+await alice.page.getByRole('button', { name: 'Back to chats' }).click();
+await alice.page.getByRole('button', { name: 'Display' }).click();
+for (let i = 0; i < 3; i++) await alice.page.getByRole('button', { name: 'Smaller text' }).click();
+await alice.page.keyboard.press('Escape');
+await bobChat.click();
+await alice.page.setViewportSize({ width: 1280, height: 800 });
+log('Largest text size fits a phone screen');
 
 if (SHOTS) {
   await alice.page.setViewportSize({ width: 1280, height: 1080 });
@@ -149,7 +197,8 @@ if (SHOTS) {
 }
 
 // Inspector
-await alice.page.locator('.bubble-row.in .lock-btn').first().click();
+await alice.page.locator('.bubble-row.in .msg-menu').first().click();
+await alice.page.getByRole('button', { name: 'How this was encrypted' }).click();
 await alice.page.getByText('What the server saw').waitFor();
 if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/inspector.png` });
 await alice.page.getByRole('button', { name: 'Close' }).click();
@@ -184,13 +233,13 @@ log('Server view contains no names, contacts or content');
 await alice.page.getByRole('button', { name: /Lock/ }).first().click();
 await alice.page.getByRole('button', { name: 'Unlock' }).waitFor();
 if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/locked.png` });
-await alice.page.getByPlaceholder('Passphrase').fill('wrong passphrase');
+await alice.page.getByLabel('Passphrase').fill('wrong passphrase');
 await alice.page.getByRole('button', { name: 'Unlock' }).click();
 await alice.page.getByText('Wrong passphrase.').waitFor({ timeout: 20000 });
-await alice.page.getByPlaceholder('Passphrase').fill('correct horse battery staple 42');
+await alice.page.getByLabel('Passphrase').fill('correct horse battery staple 42');
 await alice.page.getByRole('button', { name: 'Unlock' }).click();
-await alice.page.getByText('Bob', { exact: true }).first().click();
-await alice.page.getByText('Beautiful. The server only ever saw ciphertext.').waitFor();
+await bobChat.click();
+await alice.page.getByRole('log').getByText('Beautiful. The server only ever saw ciphertext.').waitFor();
 log('Lock wipes keys; wrong passphrase rejected; correct one restores the encrypted history');
 
 // IndexedDB holds only ciphertext
@@ -210,12 +259,9 @@ assert(leaks.length === 0, 'IndexedDB leaks: ' + leaks.join(','));
 log('Browser storage (IndexedDB) contains only ciphertext');
 
 if (SHOTS) {
-  const m = await newUser('Mobile', { width: 390, height: 844 });
-  await m.ctx.addCookies([]);
   await bob.page.setViewportSize({ width: 390, height: 844 });
   await bob.page.waitForTimeout(300);
   await bob.page.screenshot({ path: `${shotDir}/mobile.png` });
-  await m.ctx.close();
 }
 
 await browser.close();

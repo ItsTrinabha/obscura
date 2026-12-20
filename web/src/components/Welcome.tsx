@@ -1,6 +1,12 @@
 import { FormEvent, useState } from 'react';
 import { KV, ObscuraClient } from '@obscura/core';
-import { Shield } from './Icons';
+import { Shutter } from './Icons';
+import { KeyPattern, Perforations } from './KeyPattern';
+
+// Decoration only: made-up IDs, one per colour.
+const SAMPLES = ['qm3xhtzbka', 'b7rwkcpeyb', 'xf2nqjvsdc', 'kt5gzmaoud', 'hv4lsybrpe', 'zc6eijqwnf'];
+
+const WAKING = 'If the server was asleep, this can take up to a minute.';
 
 function strength(p: string): { score: number; label: string } {
   let s = 0;
@@ -12,7 +18,7 @@ function strength(p: string): { score: number; label: string } {
   return { score: s, label: ['Very weak', 'Weak', 'Fair', 'Good', 'Strong', 'Excellent'][s] };
 }
 
-export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boolean; onReady: (c: ObscuraClient) => void; onErased: () => void }) {
+export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boolean; onReady: (c: ObscuraClient, isNew: boolean) => void; onErased: () => void }) {
   const [name, setName] = useState('');
   const [pass, setPass] = useState('');
   const [pass2, setPass2] = useState('');
@@ -26,10 +32,10 @@ export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boo
     if (pass.length < 10) return setError('Use at least 10 characters. A few random words work well.');
     if (pass !== pass2) return setError('The passphrases do not match.');
     try {
-      setBusy('Generating identity keys (Ed25519, X25519, ML-KEM-768) and hardening your vault with Argon2id…');
+      setBusy(`Making your keys. ${WAKING}`);
       const c = await ObscuraClient.create({ kv: props.kv, server: location.origin, name, passphrase: pass });
       await c.connect();
-      props.onReady(c);
+      props.onReady(c, true);
     } catch (err) {
       setError((err as Error).message);
       setBusy(null);
@@ -40,10 +46,10 @@ export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boo
     e.preventDefault();
     setError(null);
     try {
-      setBusy('Deriving your vault key with Argon2id (64 MiB)…');
+      setBusy(`Unlocking. ${WAKING}`);
       const c = await ObscuraClient.unlock({ kv: props.kv, passphrase: pass });
       await c.connect();
-      props.onReady(c);
+      props.onReady(c, false);
     } catch (err) {
       setError((err as Error).message === 'wrong passphrase' ? 'Wrong passphrase.' : (err as Error).message);
       setBusy(null);
@@ -57,61 +63,69 @@ export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boo
   }
 
   return (
-    <div className="welcome">
-      <div className="welcome-card">
-        <div className="brand">
-          <Shield size={40} />
-          <div>
-            <h1>Obscura</h1>
-            <p className="muted">Post-quantum end-to-end encrypted messenger</p>
-          </div>
+    <main className="welcome">
+      <div className="sample-strip" aria-hidden="true">
+        <Perforations />
+        <div>
+          {Array.from({ length: 36 }, (_, i) => (
+            <KeyPattern key={i} id={SAMPLES[i % SAMPLES.length]} lit />
+          ))}
         </div>
+        <Perforations />
+      </div>
+      <div className="welcome-body">
+        <h1 className="wordmark">Obscura</h1>
 
         {props.hasAccount ? (
           <form onSubmit={unlock}>
-            <p>Your messages and keys on this device are locked. Enter your passphrase to decrypt them.</p>
-            <input type="password" autoFocus placeholder="Passphrase" value={pass} onChange={(e) => setPass(e.target.value)} aria-label="Passphrase" />
-            <button className="primary" disabled={!!busy || !pass}>
+            <p className="lead">Locked. Enter your passphrase to open your chats on this device.</p>
+            <label className="field">
+              Passphrase
+              <input type="password" autoFocus autoComplete="current-password" value={pass} onChange={(e) => setPass(e.target.value)} />
+            </label>
+            {error && <p className="error" role="alert">{error}</p>}
+            <button className="primary big" disabled={!!busy || !pass}>
               Unlock
             </button>
             <button type="button" className="link danger" onClick={erase}>
-              Forgot passphrase? Erase this device
+              Forgot it? Erase this device
             </button>
           </form>
         ) : (
           <form onSubmit={create}>
+            <p className="lead">Messages only the two of you can read. No phone number, no email.</p>
             {props.invitePending && <p className="notice">Create an account to open the invite you received.</p>}
-            <p>
-              No phone number, no email. Your account is a key pair generated right here. The server never learns who you
-              are or what you say, and never sees who a message is from.
-            </p>
-            <input placeholder="Display name (only your contacts see it)" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} aria-label="Display name" />
-            <input type="password" placeholder="Passphrase to encrypt this device" value={pass} onChange={(e) => setPass(e.target.value)} aria-label="Passphrase" />
+            <label className="field">
+              Your name
+              <input maxLength={64} autoComplete="nickname" aria-describedby="name-help" value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <p className="fine" id="name-help">Only your contacts see this.</p>
+            <label className="field">
+              Passphrase
+              <input type="password" autoComplete="new-password" aria-describedby="pass-help" value={pass} onChange={(e) => setPass(e.target.value)} />
+            </label>
             {pass && (
-              <div className={`meter s${st.score}`}>
+              <div className={`meter s${st.score}`} role="status">
                 <span />
-                <em>{st.label}</em>
+                {st.label}
               </div>
             )}
-            <input type="password" placeholder="Repeat passphrase" value={pass2} onChange={(e) => setPass2(e.target.value)} aria-label="Repeat passphrase" />
-            <button className="primary" disabled={!!busy || !name.trim()}>
-              Create secure account
-            </button>
-            <p className="fine">
-              Your passphrase never leaves this device and cannot be reset. If you forget it, your local history is gone for
-              good, by design.
+            <p className="fine" id="pass-help">
+              Use 4 or 5 random words and write them down. Nobody can reset this, not even us. If you forget it, the chats
+              on this device are gone.
             </p>
+            <label className="field">
+              Passphrase again
+              <input type="password" autoComplete="new-password" value={pass2} onChange={(e) => setPass2(e.target.value)} />
+            </label>
+            {error && <p className="error" role="alert">{error}</p>}
+            <button className="primary big" disabled={!!busy || !name.trim()}>
+              <Shutter /> Create my key
+            </button>
           </form>
         )}
-        {busy && <p className="busy">{busy}</p>}
-        {error && <p className="error">{error}</p>}
-        <ul className="features">
-          <li>PQXDH key agreement: X25519 + ML-KEM-768</li>
-          <li>Hybrid post-quantum Double Ratchet</li>
-          <li>Sealed sender: the server can't see who's messaging</li>
-          <li>Encrypted photos, videos and files up to 100 MB</li>
-        </ul>
+        {busy && <p className="busy" role="status">{busy}</p>}
       </div>
-    </div>
+    </main>
   );
 }
