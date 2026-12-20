@@ -57,7 +57,6 @@ it('does not bring a deleted account back', async () => {
   const kv = new MemoryKV();
   const a = await ObscuraClient.create({ kv, server, name: 'alice', passphrase: 'alice-passphrase-123', kdf: KDF });
   const otherTab = await ObscuraClient.unlock({ kv, passphrase: 'alice-passphrase-123' });
-  await a.connect();
   await otherTab.connect();
   await a.destroyEverything();
   await new Promise((r) => setTimeout(r, 2500));

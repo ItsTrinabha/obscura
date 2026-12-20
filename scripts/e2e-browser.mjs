@@ -289,6 +289,19 @@ await bobChat.click();
 await alice.page.getByRole('log').getByText('Beautiful. The server only ever saw ciphertext.').first().waitFor();
 log('Lock wipes keys; wrong passphrase rejected; correct one restores the encrypted history');
 
+// A second tab takes over and the first one locks itself
+const second = await alice.ctx.newPage();
+await second.goto(BASE);
+await second.getByLabel('Passphrase').fill('correct horse battery staple 42');
+await second.getByRole('button', { name: 'Unlock' }).click();
+await alice.page.getByText(/opened in another tab/).waitFor({ timeout: 15000 });
+await second.getByRole('button', { name: /^Bob/ }).click();
+await second.getByLabel('Message Bob').fill('Writing from the second tab');
+await second.keyboard.press('Enter');
+await bob.page.getByRole('log').getByText('Writing from the second tab').waitFor({ timeout: 15000 });
+await second.close();
+log('Opening a second tab locks the first, so keys are never used twice');
+
 // IndexedDB holds only ciphertext
 const leaks = await alice.page.evaluate(async () => {
   const db = await new Promise((r) => {

@@ -11,11 +11,13 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import { createReadStream, existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   accountId as deriveAccountId,
   AUTH_HEADER,
+  DIGEST_HEADER,
   fromB64,
   parseAuthHeader,
   toB64,
@@ -36,7 +38,11 @@ export interface ServerConfig {
   maxBlobBytes: number;
   envelopeTtlHours: number;
   blobTtlHours: number;
-  trustProxy: boolean;
+  /** How many reverse proxies in front of us to believe when reading X-Forwarded-For. */
+  trustProxy: boolean | number;
+  /** A header the outermost proxy always overwrites with the real address, e.g. cf-connecting-ip. */
+  clientIpHeader?: string;
+  maxStorageBytes?: number;
   hsts: boolean;
   logLevel?: string;
   registrationsPerIpHour?: number;
@@ -48,7 +54,9 @@ export const defaultConfig = (): ServerConfig => ({
   maxBlobBytes: Number(process.env.MAX_BLOB_MB ?? 105) * 1024 * 1024,
   envelopeTtlHours: Number(process.env.ENVELOPE_TTL_DAYS ?? 30) * 24,
   blobTtlHours: Number(process.env.BLOB_TTL_DAYS ?? 14) * 24,
-  trustProxy: process.env.TRUST_PROXY === '1',
+  trustProxy: Number(process.env.TRUST_PROXY) || false,
+  clientIpHeader: process.env.CLIENT_IP_HEADER?.toLowerCase() || undefined,
+  maxStorageBytes: Number(process.env.MAX_STORAGE_MB ?? 10_240) * 1024 * 1024,
   hsts: process.env.HSTS === '1',
   logLevel: process.env.LOG_LEVEL ?? 'info',
   registrationsPerIpHour: Number(process.env.REGISTRATIONS_PER_IP_HOUR ?? 20),
@@ -58,6 +66,8 @@ const ID_RE = /^[a-z2-7]{32}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 const MAX_ENVELOPE = 256 * 1024;
 const MAX_MAILBOX = 5000;
+const MAX_MAILBOX_BYTES = 64 * 1024 * 1024;
+const MAX_BATCH_BYTES = 4 * 1024 * 1024;
 const MAX_OPK = 500;
 const MAX_PQ_OPK = 100;
 
@@ -117,7 +127,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   const app = Fastify({
     logger: config.logLevel === 'silent' ? false : { level: config.logLevel ?? 'info' },
     logController: new LogController({ disableRequestLogging: true }), // no per-request logs: no IPs, paths or timings
-    trustProxy: config.trustProxy,
+    trustProxy: config.trustProxy as boolean, // Fastify also takes a number of hops; its overloads do not accept the union
     bodyLimit: 2 * 1024 * 1024,
   }) as unknown as FastifyInstance & { db: DB };
   app.decorate('db', db);
@@ -125,6 +135,29 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   const limiter = new RateLimiter();
   const seenNonces = new Map<string, number>();
   const sockets = new Map<string, Set<WebSocket>>();
+  const maxInFlight = 3 * config.maxBlobBytes;
+  let inFlight = 0;
+  let warnedNoIp = false;
+  /** Rate-limit key for the caller. One IPv6 customer usually holds a whole /64, so count that as one. */
+  function clientIp(req: FastifyRequest): string {
+    let ip = req.ip;
+    if (config.clientIpHeader) {
+      const h = req.headers[config.clientIpHeader];
+      if (typeof h === 'string' && isIP(h)) ip = h;
+      else if (!warnedNoIp) {
+        warnedNoIp = true;
+        app.log.warn(`${config.clientIpHeader} is missing from a request: rate limits fall back to the proxy address`);
+      }
+    }
+    if (isIP(ip) !== 6) return ip;
+    if (ip.toLowerCase().startsWith('::ffff:')) return ip.slice(7);
+    const [head, tail] = ip.split('::');
+    const left = head ? head.split(':') : [];
+    const right = tail ? tail.split(':') : [];
+    const full = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+    return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '').toLowerCase()).join(':') + '::/64';
+  }
+
   const uploadQuota = new Map<string, { bytes: number; reset: number }>();
 
   // ---------------------------------------------------------------- body parsing
@@ -158,6 +191,8 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
         "base-uri 'none'",
         "form-action 'none'",
         "frame-ancestors 'none'",
+        "require-trusted-types-for 'script'",
+        "trusted-types 'none'",
       ].join('; '),
     );
     reply.header('x-content-type-options', 'nosniff');
@@ -173,11 +208,24 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
 
   app.setErrorHandler((err: Error & { statusCode?: number; status?: number }, _req, reply) => {
     const status = err instanceof HttpError ? err.status : err.statusCode ?? 500;
-    if (status >= 500) app.log.error(err);
-    reply.code(status).send({ error: status >= 500 ? 'internal error' : err.message });
+    if (status >= 500 && !(err instanceof HttpError)) app.log.error(err);
+    reply.code(status).send({ error: status >= 500 && !(err instanceof HttpError) ? 'internal error' : err.message });
   });
 
   // ---------------------------------------------------------------- auth
+  const mailboxBytes = db.prepare('SELECT COALESCE(SUM(length(data)), 0) AS n FROM envelopes WHERE account_id = ?');
+  const nextEnvelopes = db.prepare('SELECT id, data FROM envelopes WHERE account_id = ? ORDER BY rowid LIMIT 500');
+  /** The oldest waiting envelopes, up to a size that is safe to hold in memory. */
+  function batch(id: string): { id: string; data: string }[] {
+    const out: { id: string; data: string }[] = [];
+    let bytes = 0;
+    for (const r of nextEnvelopes.iterate(id) as Iterable<{ id: string; data: Uint8Array }>) {
+      bytes += r.data.length;
+      if (out.length && bytes > MAX_BATCH_BYTES) break;
+      out.push({ id: r.id, data: Buffer.from(r.data).toString('base64url') });
+    }
+    return out;
+  }
   const getAccount = db.prepare('SELECT id, sig_pub, dh_pub, dh_sig, access_hash, created_day FROM accounts WHERE id = ?');
 
   function checkNonce(nonce: string, ts: number) {
@@ -246,7 +294,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   app.get('/v1/health', async () => ({ ok: true, service: 'obscura', protocol: 'PQXDH(X25519+ML-KEM-768) + hybrid double ratchet' }));
 
   app.post('/v1/accounts', async (req, reply) => {
-    limiter.check(`ip-register:${req.ip}`, config.registrationsPerIpHour ?? 20, 3600_000);
+    limiter.check(`ip-register:${clientIp(req)}`, config.registrationsPerIpHour ?? 20, 3600_000);
     const body = req.body as PreKeyBody & { identity?: { sigPub: string; dhPub: string; dhSig: string }; accessKeyHash?: string };
     if (!body?.identity) throw new HttpError(400, 'identity missing');
     const identity = {
@@ -393,7 +441,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   const countEnvelopes = db.prepare('SELECT COUNT(*) AS n FROM envelopes WHERE account_id = ?');
 
   app.put('/v1/messages/:id', { bodyLimit: MAX_ENVELOPE }, async (req, reply) => {
-    limiter.check(`ip-send:${req.ip}`, 240, 60_000);
+    limiter.check(`ip-send:${clientIp(req)}`, 240, 60_000);
     const target = (req.params as { id: string }).id;
     const access = req.headers['x-obscura-access'];
     // Same answer for "no such account" and "wrong key": the endpoint cannot be used to enumerate accounts.
@@ -405,7 +453,8 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
     if (!timingSafeEqual(provided, expected) || !a) throw deny;
     const data = req.body as Buffer;
     if (!Buffer.isBuffer(data) || data.length < 64) throw new HttpError(400, 'envelope required');
-    if ((countEnvelopes.get(target) as { n: number }).n >= MAX_MAILBOX) throw new HttpError(507, 'recipient mailbox full');
+    const full = (countEnvelopes.get(target) as { n: number }).n >= MAX_MAILBOX || (mailboxBytes.get(target) as { n: number }).n + data.length > MAX_MAILBOX_BYTES;
+    if (full) throw new HttpError(507, 'recipient mailbox full');
     const envId = randomId();
     insertEnvelope.run(envId, target, data, hourNow());
     const payload = JSON.stringify({ type: 'envelope', id: envId, data: data.toString('base64url') });
@@ -416,8 +465,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
 
   app.get('/v1/messages', async (req) => {
     const id = authenticate(req);
-    const rows = db.prepare('SELECT id, data FROM envelopes WHERE account_id = ? ORDER BY rowid LIMIT 500').all(id) as { id: string; data: Uint8Array }[];
-    return rows.map((r) => ({ id: r.id, data: Buffer.from(r.data).toString('base64url') }));
+    return batch(id);
   });
 
   app.delete('/v1/messages', async (req) => {
@@ -430,7 +478,27 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   });
 
   // ---------------------------------------------------------------- routes: encrypted blobs
-  app.post('/v1/blobs', { bodyLimit: config.maxBlobBytes }, async (req, reply) => {
+  const storedBytes = db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM blobs');
+  // Runs before any of the body is read: an upload is buffered in memory, so strangers must be turned away first.
+  const admitUpload = async (req: FastifyRequest, reply: FastifyReply) => {
+    limiter.check(`ip-upload:${clientIp(req)}`, 120, 60_000);
+    const p = parseAuthHeader(req.headers[AUTH_HEADER] as string | undefined);
+    const digest = req.headers[DIGEST_HEADER];
+    const size = Number(req.headers['content-length']);
+    if (!p) throw new HttpError(401, 'missing or malformed signature');
+    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) throw new HttpError(400, 'please refresh the page to send files');
+    if (!Number.isInteger(size) || size < 0) throw new HttpError(411, 'content-length required');
+    if (size > config.maxBlobBytes) throw new HttpError(413, 'file is too large for this server');
+    const row = getAccount.get(p.accountId) as { sig_pub: Uint8Array } | undefined;
+    if (!row) throw new HttpError(401, 'unknown account');
+    if (seenNonces.has(p.nonce) || !verifyRequest(p, new Uint8Array(row.sig_pub), 'POST', '/v1/blobs', digest)) throw new HttpError(401, 'bad signature');
+    if ((storedBytes.get() as { n: number }).n + size > (config.maxStorageBytes ?? Infinity)) throw new HttpError(507, 'server storage is full');
+    if (inFlight + size > maxInFlight) throw new HttpError(503, 'too many uploads right now, try again in a moment');
+    inFlight += size;
+    reply.raw.once('close', () => (inFlight -= size));
+  };
+
+  app.post('/v1/blobs', { bodyLimit: config.maxBlobBytes, onRequest: admitUpload }, async (req, reply) => {
     const id = authenticate(req);
     const data = req.body as Buffer;
     if (!Buffer.isBuffer(data) || data.length < 25) throw new HttpError(400, 'blob required');
@@ -447,7 +515,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   });
 
   app.get('/v1/blobs/:id', async (req, reply) => {
-    limiter.check(`ip-blob:${req.ip}`, 600, 60_000);
+    limiter.check(`ip-blob:${clientIp(req)}`, 600, 60_000);
     const id = (req.params as { id: string }).id;
     if (!TOKEN_RE.test(id) || !db.prepare('SELECT 1 FROM blobs WHERE id = ?').get(id)) throw new HttpError(404, 'not found');
     const file = join(blobDir, id);
@@ -472,7 +540,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 } });
   app.get('/v1/ws', { websocket: true }, (socket: WebSocket, req: FastifyRequest) => {
     try {
-      limiter.check(`ip-ws:${req.ip}`, 60, 60_000);
+      limiter.check(`ip-ws:${clientIp(req)}`, 60, 60_000);
     } catch {
       socket.close(4029, 'rate limited');
       return;
@@ -502,8 +570,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
         if (!sockets.has(account)) sockets.set(account, new Set());
         sockets.get(account)!.add(socket);
         socket.send(JSON.stringify({ type: 'ready' }));
-        const rows = db.prepare('SELECT id, data FROM envelopes WHERE account_id = ? ORDER BY rowid LIMIT 500').all(account) as { id: string; data: Uint8Array }[];
-        for (const r of rows) socket.send(JSON.stringify({ type: 'envelope', id: r.id, data: Buffer.from(r.data).toString('base64url') }));
+        for (const e of batch(account)) socket.send(JSON.stringify({ type: 'envelope', ...e }));
       }
     });
     socket.on('close', () => {

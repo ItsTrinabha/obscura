@@ -89,6 +89,7 @@ export class MemoryKV implements KV {
 
 /** Encrypting wrapper: hashed record names, XChaCha20-Poly1305 values bound to their slot. */
 export class SecureStore {
+  private closed = false;
   private recordKey: Uint8Array;
   private nameKey: Uint8Array;
   constructor(private kv: KV, masterKey: Uint8Array) {
@@ -96,12 +97,16 @@ export class SecureStore {
     this.nameKey = hkdf(masterKey, new Uint8Array(32), 'OBSCURA_STORE_NAMES_v1', 32);
   }
   private slot(name: string): string {
+    // Work still in flight when the app locks must fail here: the keys below are zeros by then,
+    // and a record sealed with them would be readable by anyone.
+    if (this.closed) throw new Error('locked');
     return 'r:' + toHex(hmacSha256(this.nameKey, utf8(name)));
   }
   async getBytes(name: string): Promise<Uint8Array | undefined> {
     const slot = this.slot(name);
     const v = await this.kv.get(slot);
     if (!v) return undefined;
+    if (this.closed) throw new Error('locked');
     return openRandom(this.recordKey, v, concat(utf8('OBSCURA-RECORD|'), utf8(slot)));
   }
   async putBytes(name: string, value: Uint8Array): Promise<void> {
@@ -118,8 +123,15 @@ export class SecureStore {
   async del(name: string): Promise<void> {
     await this.kv.del(this.slot(name));
   }
+  get isClosed(): boolean {
+    return this.closed;
+  }
   close() {
+    this.closed = true;
     this.recordKey.fill(0);
     this.nameKey.fill(0);
   }
 }
+
+/** Where versions before the lock fix could have left a record sealed with wiped (all-zero) keys. */
+export const wipedKeySlot = (name: string): string => 'r:' + toHex(hmacSha256(new Uint8Array(32), utf8(name)));

@@ -20,6 +20,7 @@ export function App() {
   const [reveal, setReveal] = useState(false);
   const [startWithInvite, setStartWithInvite] = useState(false);
   const [prefs, setPrefs] = usePrefs();
+  const [notice, setNotice] = useState<string | null>(null);
   const lastActivity = useRef(Date.now());
 
   useEffect(() => {
@@ -46,6 +47,16 @@ export function App() {
     });
   }, []);
 
+  // Only one tab may run an account at a time; the engine tells us when another one has taken over.
+  useEffect(() => {
+    if (!client) return;
+    return client.on((e) => {
+      if (e.type !== 'taken-over') return;
+      setNotice('Obscura was opened in another tab, so this one locked. Unlock here to switch back.');
+      lock();
+    });
+  }, [client, lock]);
+
   // Auto-lock after inactivity: keys are wiped from memory, the vault needs the passphrase again.
   useEffect(() => {
     if (!client) return;
@@ -68,10 +79,12 @@ export function App() {
       <Welcome
         kv={kv}
         hasAccount={hasAccount}
+        notice={notice}
         invitePending={!!pendingInvite}
         onReady={(c, isNew) => {
           lastActivity.current = Date.now();
           setHasAccount(true);
+          setNotice(null);
           setReveal(isNew);
           setClient(c);
         }}

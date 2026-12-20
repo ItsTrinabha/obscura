@@ -18,7 +18,7 @@ function strength(p: string): { score: number; label: string } {
   return { score: s, label: ['Very weak', 'Weak', 'Fair', 'Good', 'Strong', 'Excellent'][s] };
 }
 
-export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boolean; onReady: (c: ObscuraClient, isNew: boolean) => void; onErased: () => void }) {
+export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boolean; notice: string | null; onReady: (c: ObscuraClient, isNew: boolean) => void; onErased: () => void }) {
   const [name, setName] = useState('');
   const [pass, setPass] = useState('');
   const [pass2, setPass2] = useState('');
@@ -78,6 +78,7 @@ export function Welcome(props: { kv: KV; hasAccount: boolean; invitePending: boo
 
         {props.hasAccount ? (
           <form onSubmit={unlock}>
+            {props.notice && <p className="notice" role="status">{props.notice}</p>}
             <p className="lead">Locked. Enter your passphrase to open your chats on this device.</p>
             <label className="field">
               Passphrase

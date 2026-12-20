@@ -14,7 +14,7 @@
 | **Media** | Photos, videos and files up to 100 MB, encrypted in the browser with a fresh key per file (chunked XChaCha20-Poly1305 STREAM), size-padded, deleted from the server after download. |
 | **Reachability** | Invite-only: delivering a message requires your secret access key. Blocking someone revokes it. |
 | **Key authenticity** | Your ID *is* the hash of your identity key, so invite links pin keys and the server cannot swap them. 60-digit safety numbers + QR for in-person verification. |
-| **At rest** | Everything on the device (keys, sessions, messages, media) is encrypted under an **Argon2id**-derived key (64 MiB). Auto-lock after 10 minutes. |
+| **At rest** | Everything on the device (keys, sessions, messages, media) is encrypted under an **Argon2id**-derived key (64 MiB). Auto-lock after 10 minutes. Only one tab can run an account at a time. |
 | **Primitives** | Only audited libraries (`@noble/*`). No hand-rolled crypto. `npm audit`: 0 vulnerabilities. |
 
 ---
@@ -47,7 +47,7 @@ Then:
 
 1. Open the app, pick a display name and a passphrase. Your keys are generated in your browser.
 2. Click **Invite** and send the link or QR code to a friend. They open it, create an account, and an encrypted session starts automatically.
-3. Chat, reply, react, attach photos/videos/files (or drag and drop), set disappearing messages, delete for everyone.
+3. Chat, reply, react, record voice messages, attach photos/videos/files (or drag and drop), set disappearing messages, delete for everyone.
 4. Click **Verify safety number** and compare the 60 digits in person to rule out any interception.
 
 > For real use, serve it over HTTPS (the `https` profile does this). A web app's code comes from its server, so TLS is what stops a network attacker from tampering with it. See [Threat model](#threat-model).
@@ -115,7 +115,7 @@ The [live demo](https://obscura-hmzs.onrender.com) runs this way, with no PC, tu
 
 1. Fork this repo. In Render, create a **Web Service** from your fork. It uses the included `Dockerfile`.
 2. Set the health check path to `/v1/health`.
-3. Set these environment variables: `TRUST_PROXY=1`, `HSTS=1`, `MAX_BLOB_MB=50` (the free plan has little memory, and uploads are held in memory).
+3. Set these environment variables: `TRUST_PROXY=1`, `CLIENT_IP_HEADER=cf-connecting-ip`, `HSTS=1`, `MAX_BLOB_MB=50` (the free plan has little memory, and uploads are held in memory).
 
 The free plan has no persistent disk, so the server's data is erased whenever it sleeps or redeploys. Clients recover on their own: when the app reconnects, it registers the same identity again, so contacts, chat history and invite links keep working. What you do lose:
 
@@ -206,7 +206,7 @@ sequenceDiagram
 ## Tests
 
 ```bash
-npm test              # 66 unit + integration tests (vitest)
+npm test              # 76 unit + integration tests (vitest)
 npm start &           # then, in another shell:
 npx playwright install chromium   # once, if you don't have it
 npm run e2e           # 12-step test with two real browsers
@@ -215,7 +215,8 @@ npm run e2e           # 12-step test with two real browsers
 * **Protocol (21):** PQXDH agreement, signature/KEM tampering, missing one-time keys, 40-message ping-pong, out-of-order and cross-step delayed delivery, replay rejection, bit-flip rejection with session survival, **PQ downgrade rejection**, skipped-key DoS bound, **forward secrecy**, **post-compromise security** (an attacker holding Bob's full state can read the next message but nothing after healing), state persistence.
 * **Primitives (17):** sealed-sender hiding + impersonation resistance, attachment truncation/reordering/tamper detection, padding, vault wrong-passphrase and slot-swap detection, safety-number symmetry, request-signature forgery/replay/skew.
 * **End to end over a real server (15):** text, receipts, 3 MB video, server-side plaintext scan of the DB and blob store, sealed-sender check on stored envelopes, offline queueing, simultaneous session initiation, WebSocket push, access-key enforcement and block/revoke, disappearing messages, safety numbers, encryption at rest + lock/unlock, prekey exhaustion fallback to the PQ last-resort key, unsigned/forged/replayed request rejection, security headers, account deletion.
-* **Interactions over a real server (7):** replies, reactions (changed, taken back, late arrivals, non-emoji rejected), delete for everyone, refusing to delete someone else's message, a deletion that overtakes its message, no files left behind.
+* **Attacks (9):** locking in the middle of work, two tabs sharing one ratchet, forged `X-Forwarded-For`, uploads from strangers, storage and mailbox flooding, disguised file names, path tricks in attachment references, replayed first messages.
+* **Interactions over a real server (8):** voice messages, replies, reactions (changed, taken back, late arrivals, non-emoji rejected), delete for everyone, refusing to delete someone else's message, a deletion that overtakes its message, no files left behind.
 * **Browser E2E (12 steps):** two isolated Chromium profiles create accounts, exchange an invite, send text, a PNG photo, a WebM video and a PDF, check read receipts, compare safety numbers, inspect the server view, lock/unlock, and assert IndexedDB holds only ciphertext and the page triggers **zero CSP violations**.
 
 ---
@@ -230,7 +231,9 @@ npm run e2e           # 12-step test with two real browsers
 | `MAX_BLOB_MB` | `105` | Max encrypted upload size |
 | `ENVELOPE_TTL_DAYS` | `30` | Undelivered messages are deleted after this |
 | `BLOB_TTL_DAYS` | `14` | Unclaimed encrypted files are deleted after this |
-| `TRUST_PROXY` | `0` | Set `1` behind a reverse proxy (Caddy profile) |
+| `TRUST_PROXY` | `0` | Number of reverse proxies in front of the server (`1` for the Caddy profile). Only that many `X-Forwarded-For` entries are believed |
+| `CLIENT_IP_HEADER` | | Header your outermost proxy always overwrites with the visitor's address, e.g. `cf-connecting-ip` behind Cloudflare. Needed on hosts that pass a visitor's own `X-Forwarded-For` through (Render), or rate limits can be dodged |
+| `MAX_STORAGE_MB` | `10240` | Ceiling for all encrypted files waiting on the server |
 | `HSTS` | `0` | Set `1` when served over HTTPS |
 | `REGISTRATIONS_PER_IP_HOUR` | `20` | Sign-up rate limit |
 

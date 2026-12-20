@@ -33,7 +33,7 @@ import {
 } from '../ratchet.js';
 import { formatSafetyNumber, safetyNumber } from '../safety.js';
 import { openEnvelope, sealEnvelope } from '../sealed.js';
-import { createVault, KdfParams, KV, SecureStore, unlockVault, VaultHeader } from '../vault.js';
+import { createVault, KdfParams, KV, SecureStore, unlockVault, VaultHeader, wipedKeySlot } from '../vault.js';
 import { ApiError, HttpApi, PreKeyUpload, QueuedEnvelope, ServerView } from './api.js';
 
 // ---------------------------------------------------------------- types
@@ -172,9 +172,12 @@ export type ClientEvent =
   | { type: 'messages-removed'; contactId: string; ids: string[] }
   | { type: 'contact'; contact: Contact }
   | { type: 'connection'; state: 'online' | 'offline' }
+  | { type: 'taken-over' } // unlocked somewhere else on this device: this instance must lock
   | { type: 'error'; error: string };
 
 const VAULT_KEY = 'vault';
+const OWNER_KEY = 'owner';
+const TAKEOVER_MS = 250;
 const MAX_SESSIONS = 5;
 const MAX_TOMBSTONES = 500;
 const OPK_TARGET = 100;
@@ -213,12 +216,16 @@ export interface InviteInfo {
   name?: string;
 }
 
+/** Text chosen by someone else and shown as a label: no control or direction characters that could disguise it. */
+const cleanLabel = (v: unknown, max: number) =>
+  String(v ?? '').replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim().slice(0, max);
+
 /** Invite links live in the URL fragment (#...), which browsers never send to any server. */
 export function parseInvite(link: string): InviteInfo {
   const frag = link.includes('#') ? link.slice(link.indexOf('#') + 1) : link;
   const m = frag.match(/(?:^|\/)invite\/([a-z2-7]{32})\.([A-Za-z0-9_-]{22})(?:\.([A-Za-z0-9_-]*))?$/);
   if (!m) throw new Error('Not a valid Obscura invite link');
-  const name = m[3] ? fromUtf8(fromB64(m[3])).slice(0, 64) : undefined;
+  const name = m[3] ? cleanLabel(fromUtf8(fromB64(m[3])), 64) : undefined;
   return { accountId: m[1], accessKey: fromB64(m[2]), name };
 }
 
@@ -232,6 +239,9 @@ export class ObscuraClient {
   private identity: IdentityKeyPair;
   readonly api: HttpApi;
   online = false;
+  /** Random name of this running instance, so only one at a time advances the encryption state. */
+  private owner = newId();
+  private handled = new Set<string>();
 
   private constructor(private store: SecureStore, private kv: KV, private account: AccountRecord) {
     this.identity = identityFromRecord(account.identity);
@@ -294,6 +304,7 @@ export class ObscuraClient {
     await store.put('account', client.account);
     await store.put('contacts', {});
     await opts.kv.put(VAULT_KEY, utf8(JSON.stringify(header)));
+    await client.takeOwnership();
     return client;
   }
 
@@ -306,7 +317,38 @@ export class ObscuraClient {
     wipe(masterKey);
     const account = await store.get<AccountRecord>('account');
     if (!account) throw new Error('Vault is empty or corrupted');
-    return new ObscuraClient(store, opts.kv, account);
+    const client = new ObscuraClient(store, opts.kv, account);
+    await client.takeOwnership();
+    // Let anything another tab had already started finish before we touch the same sessions.
+    await new Promise((r) => setTimeout(r, TAKEOVER_MS));
+    await client.purgeWeakRecords();
+    return client;
+  }
+
+  private async takeOwnership(): Promise<void> {
+    await this.kv.put(OWNER_KEY, utf8(this.owner));
+  }
+
+  /**
+   * Two running copies of one account would encrypt different messages with the
+   * same ratchet key. Whoever unlocked last wins; every other copy stops here.
+   * Call with the lock held, before reading session or prekey state.
+   */
+  private async assertOwner(): Promise<void> {
+    const v = await this.kv.get(OWNER_KEY);
+    if (v && fromUtf8(v) === this.owner) return;
+    this.emit({ type: 'taken-over' });
+    throw new Error('Obscura is open in another tab');
+  }
+
+  /** Remove anything an older version may have written while locking (see SecureStore.close). */
+  private async purgeWeakRecords(): Promise<void> {
+    const names = ['account', 'contacts', 'prekeys'];
+    for (const c of await this.contacts()) {
+      names.push(`msgs:${c.id}`, `sessions:${c.id}`, `gone:${c.id}`);
+      for (const m of await this.messages(c.id)) if (m.file) names.push(`file:${m.file.fileId}`);
+    }
+    for (const n of names) await this.kv.del(wipedKeySlot(n));
   }
 
   get accountId(): string {
@@ -343,7 +385,7 @@ export class ObscuraClient {
     await this.sync();
     if (opts.realtime !== false && !this.stopRealtime) {
       this.stopRealtime = this.api.connectRealtime({
-        onEnvelope: (e) => void this.handleEnvelopes([e]),
+        onEnvelope: (e) => void this.handleEnvelopes([e]).catch(() => undefined),
         onState: (s) => {
           // stopRealtime is null once locked: the keys are wiped, so there is nothing to sign with.
           if (s === 'offline' && this.stopRealtime) void this.ensureRegistered().catch(() => undefined);
@@ -353,7 +395,7 @@ export class ObscuraClient {
         },
       });
     }
-    if (!this.sweepTimer) this.sweepTimer = setInterval(() => void this.sweepExpired(), 2000);
+    if (!this.sweepTimer) this.sweepTimer = setInterval(() => void this.sweepExpired().catch(() => undefined), 2000);
     await this.sweepExpired();
   }
 
@@ -391,9 +433,15 @@ export class ObscuraClient {
 
   /** Pull and process everything waiting on the server. */
   async sync(): Promise<number> {
-    const envs = await this.api.fetchEnvelopes();
-    await this.handleEnvelopes(envs);
-    return envs.length;
+    // The server answers in batches of limited size; stop when one brings nothing new.
+    let total = 0;
+    for (;;) {
+      const envs = await this.api.fetchEnvelopes();
+      const fresh = envs.filter((e) => !this.handled.has(e.id)).length;
+      await this.handleEnvelopes(envs);
+      total += fresh;
+      if (!fresh) return total;
+    }
   }
 
   /** Lock: stop networking and wipe key material from memory. */
@@ -404,6 +452,10 @@ export class ObscuraClient {
     this.sweepTimer = null;
     wipe(this.identity.sig.secretKey, this.identity.dh.secretKey);
     this.store.close();
+    Object.assign(this.account.identity, { sigSec: '', dhSec: '' });
+    this.account.accessKey = '';
+    this.account.spks = [];
+    this.account.pqLastResort = [];
     this.listeners.clear();
   }
 
@@ -449,6 +501,7 @@ export class ObscuraClient {
   /** Replenish one-time prekeys and rotate the signed / last-resort keys on schedule. */
   async maintainPreKeys(): Promise<void> {
     await this.mutex.run(async () => {
+      await this.assertOwner();
       const counts = await this.api.keyCounts();
       const upload: PreKeyUpload = {};
       const needOpk = counts.oneTime < OPK_LOW ? OPK_TARGET - counts.oneTime : 0;
@@ -800,6 +853,7 @@ export class ObscuraClient {
   private async sendPayload(contactId: string, payload: Payload): Promise<CryptoDetails> {
     // Encrypt under the lock (session state must advance atomically), send outside it.
     const { envelope, details, accessKey } = await this.mutex.run(async () => {
+      await this.assertOwner();
       const c = await this.getContact(contactId);
       if (!c) throw new Error('Unknown contact');
       if (!c.accessKey) throw new Error('This contact has not shared an invite with you yet');
@@ -863,6 +917,9 @@ export class ObscuraClient {
         await this.store.put(`sessions:${senderId}`, sessions);
         return { plaintext, details: cryptoDetails('prekey', info, content) };
       }
+      // Without a one-time key a captured first message could be replayed once its session is forgotten.
+      const used = (await this.store.get<string[]>(`bases:${senderId}`)) ?? [];
+      if (used.includes(baseKey)) throw new Error('replayed first message');
       const pre = (await this.store.get<PreKeyStore>('prekeys')) ?? { opk: {}, pq: {} };
       const kp = (pub: string, sec: string): KeyPair => ({ publicKey: fromB64(pub), secretKey: fromB64(sec) });
       const state = pqxdhRespond(this.identity, {
@@ -881,6 +938,7 @@ export class ObscuraClient {
       if (header.oneTimePreKeyId !== null) delete pre.opk[header.oneTimePreKeyId];
       delete pre.pq[header.pqPreKeyId];
       await this.store.put('prekeys', pre);
+      await this.store.put(`bases:${senderId}`, [...used, baseKey].slice(-MAX_TOMBSTONES));
       sessions.unshift({ state: serializeState(state), pending: null, baseKey, createdAt: Date.now() });
       sessions = sessions.slice(0, MAX_SESSIONS);
       await this.store.put(`sessions:${senderId}`, sessions);
@@ -914,15 +972,21 @@ export class ObscuraClient {
     const after: (() => Promise<unknown>)[] = [];
     for (const env of envs) {
       await this.mutex.run(async () => {
+        await this.assertOwner(); // before the try: not ours to read, so not ours to delete from the server
+        // The same envelope can arrive by push and by fetch.
+        if (this.handled.has(env.id)) return void acks.push(env.id);
         try {
           await this.processEnvelope(env.data, after);
         } catch (e) {
+          if (this.store.isClosed) throw e; // locked half way: leave it on the server for next time
           // Undecryptable (replayed, forged, or for a lost session): drop it. Never crash the engine.
           this.emit({ type: 'error', error: `Could not decrypt an incoming message: ${(e as Error).message}` });
         }
+        this.handled.add(env.id);
         acks.push(env.id);
       });
     }
+    if (this.handled.size > 5000) this.handled = new Set([...this.handled].slice(-1000));
     await this.api.ackEnvelopes(acks).catch(() => undefined);
     for (const job of after) await job().catch(() => undefined);
   }
@@ -953,7 +1017,7 @@ export class ObscuraClient {
       };
     } else if (!c.identity) c.identity = identityToJSON(sender);
     if (payload.p) {
-      if (c.name === 'New contact' || !c.name) c.name = String(payload.p.name).slice(0, 64);
+      if (c.name === 'New contact' || !c.name) c.name = cleanLabel(payload.p.name, 64) || 'New contact';
       if (/^[A-Za-z0-9_-]{22}$/.test(payload.p.ak)) c.accessKey = payload.p.ak;
     }
     c.lastActivity = Date.now();
@@ -964,7 +1028,7 @@ export class ObscuraClient {
       const m: Message = {
         id: String(payload.id),
         dir: 'in',
-        ts: Number(payload.ts) || now,
+        ts: Math.min(Number(payload.ts) || now, now + 5 * 60_000),
         text: payload.text,
         status: 'delivered',
         expiresAt: payload.timer ? now + clampTimer(payload.timer) * 1000 : null,
@@ -985,7 +1049,7 @@ export class ObscuraClient {
       if (payload.timer !== undefined && payload.timer !== c.timer) c.timer = payload.timer;
       if (payload.file) {
         const f = payload.file;
-        m.file = { fileId: newId(), name: String(f.name), mime: String(f.mime), size: Number(f.size), state: 'downloading', voice: cleanVoice(f.voice, f.mime) };
+        m.file = { fileId: newId(), name: cleanLabel(f.name, 200) || 'file', mime: cleanLabel(f.mime, 100), size: Number(f.size), state: 'downloading', voice: cleanVoice(f.voice, f.mime) };
         const contactId = senderId;
         after.push(() => this.downloadFile(contactId, m.id, f, m.file!.fileId));
       }
@@ -1065,6 +1129,7 @@ export class ObscuraClient {
   async sweepExpired(): Promise<void> {
     const now = Date.now();
     await this.mutex.run(async () => {
+      await this.assertOwner();
       for (const c of await this.contacts()) {
         const list = await this.messages(c.id);
         const expired = list.filter((m) => m.expiresAt && m.expiresAt <= now);

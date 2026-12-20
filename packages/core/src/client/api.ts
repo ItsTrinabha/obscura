@@ -3,10 +3,10 @@
  * untrusted: it only ever receives public keys, sealed envelopes and
  * encrypted blobs.
  */
-import { fromB64, toB64, utf8 } from '../bytes.js';
-import { AUTH_HEADER, signRequest, wsChallengeMessage } from '../auth.js';
+import { fromB64, toB64, toHex, utf8 } from '../bytes.js';
+import { AUTH_HEADER, DIGEST_HEADER, signRequest, wsChallengeMessage } from '../auth.js';
 import { PreKeyBundleJSON, PublicIdentityJSON } from '../keys.js';
-import { sign } from '../primitives.js';
+import { sha256, sign } from '../primitives.js';
 
 export interface SignedPreKeyJSON {
   id: number;
@@ -61,6 +61,12 @@ export class ApiError extends Error {
 export interface Signer {
   accountId: string;
   sigSecret: Uint8Array;
+}
+
+/** Blob IDs come from the other person: never let one steer a request to another path. */
+function blobId(id: unknown): string {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(id)) throw new Error('bad attachment reference');
+  return id;
 }
 
 export class HttpApi {
@@ -128,14 +134,14 @@ export class HttpApi {
     if (ids.length) await this.req('DELETE', '/v1/messages', { json: { ids } });
   }
   async uploadBlob(blob: Uint8Array): Promise<{ id: string; deleteToken: string }> {
-    return (await this.req('POST', '/v1/blobs', { body: blob })).json() as Promise<{ id: string; deleteToken: string }>;
+    return (await this.req('POST', '/v1/blobs', { body: blob, headers: { [DIGEST_HEADER]: toHex(sha256(blob)) } })).json() as Promise<{ id: string; deleteToken: string }>;
   }
   async downloadBlob(id: string): Promise<Uint8Array> {
-    const res = await this.req('GET', `/v1/blobs/${id}`, { auth: false });
+    const res = await this.req('GET', `/v1/blobs/${blobId(id)}`, { auth: false });
     return new Uint8Array(await res.arrayBuffer());
   }
   async deleteBlob(id: string, deleteToken: string): Promise<void> {
-    await this.req('DELETE', `/v1/blobs/${id}`, { auth: false, headers: { 'x-obscura-delete-token': deleteToken } });
+    await this.req('DELETE', `/v1/blobs/${blobId(id)}`, { auth: false, headers: { 'x-obscura-delete-token': deleteToken } });
   }
 
   /** Real-time push. Returns a close function. Reconnects with backoff until closed. */

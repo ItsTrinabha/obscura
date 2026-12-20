@@ -227,3 +227,22 @@ server cannot tell them from text. Clients ignore payload types they do not know
   a placeholder stays. If it arrives before its message, the ID is remembered (the
   last 500 per contact) and the message is reduced to a placeholder on arrival.
   It is a request to the other client, not a guarantee.
+
+## 15. Voice messages
+
+A voice message is an ordinary attachment (section 9) with two extra fields inside
+the encrypted message: its length in seconds (capped at 300) and 32 loudness bars
+from 0 to 15. The server sees only one more padded blob. The receiver cleans both
+fields and ignores them on anything that is not audio. The microphone is open only
+while the recorder is on screen, and an unsent recording never touches storage.
+
+## 16. One running copy per account
+
+The ratchet must never encrypt two messages from the same state, so two tabs must
+not run one account at once. Unlocking writes a random owner token next to the
+vault; every operation that advances ratchet or prekey state first checks, under
+the engine's lock, that the token is still its own. The newest unlock wins and
+waits 250 ms before touching session state; older copies lock themselves.
+
+Closing the store is final: any work still running when the app locks fails
+instead of writing with wiped keys.
