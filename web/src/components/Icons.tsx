@@ -26,6 +26,7 @@ export const Reply = ({ size = 22 }: P) => svg(size, <path d="m9 7-5 5 5 5M4 12h
 export const Mic = ({ size = 26 }: P) => svg(size, <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M6 11a6 6 0 0 0 12 0M12 17v4" /></>);
 export const Play = ({ size = 24 }: P) => svg(size, <path d="M8 5v14l11-7z" fill="currentColor" />);
 export const Pause = ({ size = 24 }: P) => svg(size, <path d="M8 5v14M16 5v14" strokeWidth="4" />);
+export const SearchIcon = ({ size = 24 }: P) => svg(size, <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>);
 export const Close = ({ size = 22 }: P) => svg(size, <path d="M6 6l12 12M18 6 6 18" />);
 export const Gear = ({ size = 22 }: P) => svg(size, <><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></>);
 export const Copy = ({ size = 22 }: P) => svg(size, <><rect x="9" y="9" width="11" height="11" /><path d="M5 15V4h11" /></>);

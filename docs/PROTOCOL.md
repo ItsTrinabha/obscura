@@ -246,3 +246,10 @@ waits 250 ms before touching session state; older copies lock themselves.
 
 Closing the store is final: any work still running when the app locks fails
 instead of writing with wiped keys.
+
+## 17. Search
+
+Search runs in the browser over the decrypted messages of the unlocked vault. No
+index is stored, so nothing new is written to disk, and no request is made, so the
+server cannot tell that a search happened. Each search re-reads the encrypted
+store, which keeps deleted and expired messages out of results by construction.

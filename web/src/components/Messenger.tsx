@@ -1,9 +1,9 @@
 import { Fragment, RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientEvent, Contact, Message, ObscuraClient } from '@obscura/core';
-import { formatDuration, MAX_FILE_BYTES } from '@obscura/core';
+import { fold, formatDuration, MAX_FILE_BYTES, SearchHit } from '@obscura/core';
 import { clock, dayLabel, fadesIn, formatBytes, INLINE_AUDIO, INLINE_IMAGE, INLINE_VIDEO, listTime, previewText, reactionName, summary } from '../format';
 import type { Prefs } from '../prefs';
-import { Alert, Back, Check, CheckCheck, Clock, Close, Dots, File as FileIcon, Gear, Lock, Mic, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
+import { Alert, Back, Check, CheckCheck, Clock, Close, Dots, SearchIcon, File as FileIcon, Gear, Lock, Mic, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
 import { canRecord, VoicePlayer, VoiceRecorder } from './Voice';
 import { colourClass, KeyPattern, Perforations } from './KeyPattern';
 import { AddContactModal, ChatOptionsModal, DisplayModal, InspectorModal, InviteModal, MessageModal, NewChatModal, SafetyModal, SecurityModal } from './Modals';
@@ -38,6 +38,11 @@ export function Messenger(props: {
   const [online, setOnline] = useState(client.online);
   const [modal, setModalState] = useState<ModalState>(() => (props.startWithInvite ? { kind: 'invite' } : null));
   const [replyId, setReplyId] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const sidebar = useRef<HTMLElement>(null);
@@ -136,6 +141,23 @@ export function Messenger(props: {
   const active = contacts.find((c) => c.id === activeId) ?? null;
   const current = (c: Contact) => contacts.find((x) => x.id === c.id) ?? c;
 
+  // Run again when messages change, so results never show something deleted or faded.
+  useEffect(() => {
+    if (!query.trim()) return setHits(null);
+    let live = true;
+    const t = setTimeout(() => void client.search(query).then((h) => live && setHits(h)).catch(() => undefined), 150);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [query, latest, client]);
+
+  function closeSearch() {
+    setSearching(false);
+    setQuery('');
+    setTimeout(() => document.getElementById('open-search')?.focus());
+  }
+
   function leaveChat() {
     const id = activeId;
     setActiveId(null);
@@ -152,10 +174,72 @@ export function Messenger(props: {
               {client.name}, <span role="status">{online ? 'connected' : 'connecting…'}</span>
             </p>
           </div>
+          <button id="open-search" className="icon" onClick={() => (setSearching(true), setTimeout(() => searchBox.current?.focus()))} aria-label="Search messages" aria-expanded={searching}>
+            <SearchIcon />
+          </button>
           <button className="icon" onClick={props.onLock} aria-label="Lock now" title="Lock now (wipes keys from memory)">
             <Lock size={24} />
           </button>
         </header>
+        {searching && (
+          <div className="search-bar" role="search">
+            <input
+              ref={searchBox}
+              type="search"
+              aria-label="Search all chats"
+              placeholder="Search all chats"
+              value={query}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === 'Escape' && closeSearch()}
+            />
+            <button className="icon" onClick={closeSearch} aria-label="Close search">
+              <Close />
+            </button>
+          </div>
+        )}
+        <p className="sr-only" role="status">
+          {hits && (hits.length ? `${hits.length === 100 ? 'At least 100' : hits.length} ${hits.length === 1 ? 'message' : 'messages'} found` : 'No messages found')}
+        </p>
+        {hits ? (
+          <nav className="strips results" aria-label="Search results">
+            {hits.length === 0 && (
+              <div className="empty">
+                <h2>Nothing found</h2>
+                <p>Search looks only at messages on this device. It never leaves it.</p>
+              </div>
+            )}
+            <ul>
+              {hits.map((h) => {
+                const c = contacts.find((x) => x.id === h.contactId);
+                return (
+                  <li key={h.message.id}>
+                    <button
+                      className={`result ${colourClass(h.contactId)}`}
+                      onClick={() => {
+                        setFocusId(h.message.id);
+                        setActiveId(h.contactId);
+                      }}
+                    >
+                      <KeyPattern id={h.contactId} lit />
+                      <span className="result-body">
+                        <span className="result-top">
+                          <b>{c?.name ?? 'Contact'}</b>
+                          <span>{listTime(h.message.ts)}</span>
+                        </span>
+                        <span className="result-text">
+                          {h.message.dir === 'out' && 'You: '}
+                          <Highlight text={h.message.text ?? h.message.file?.name ?? ''} query={query} />
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
+        ) : (
         <nav className="strips" aria-label="Chats">
           {contacts.length === 0 && (
             <div className="empty">
@@ -171,6 +255,7 @@ export function Messenger(props: {
             ))}
           </ul>
         </nav>
+        )}
         <div className="dock">
           <button onClick={() => setModal({ kind: 'security' })}>
             <Shield size={24} /> Security
@@ -196,6 +281,8 @@ export function Messenger(props: {
             messages={messages}
             prefs={prefs}
             replyId={replyId}
+            focusId={focusId}
+            onFocused={() => setFocusId(null)}
             onCancelReply={() => setReplyId(null)}
             onBack={leaveChat}
             onOptions={() => setModal({ kind: 'options', contact: active })}
@@ -261,6 +348,38 @@ export function Messenger(props: {
   );
 }
 
+/** The text around the first match, with every search word marked. Plain React text: never HTML. */
+function Highlight({ text, query }: { text: string; query: string }) {
+  const chars = [...text];
+  const folded = [...fold(text)];
+  const terms = fold(query).split(/\s+/).filter(Boolean);
+  const marked = new Array(chars.length).fill(false);
+  let first = chars.length;
+  const hay = folded.join('');
+  for (const t of terms) {
+    const len = [...t].length;
+    for (let i = hay.indexOf(t); i !== -1; i = hay.indexOf(t, i + t.length)) {
+      const at = [...hay.slice(0, i)].length; // code units to characters
+      first = Math.min(first, at);
+      for (let k = at; k < at + len; k++) marked[k] = true;
+    }
+  }
+  const start = first > 40 ? first - 30 : 0;
+  const parts: { s: string; m: boolean }[] = [];
+  for (let i = start; i < Math.min(chars.length, start + 160); i++) {
+    const last = parts.at(-1);
+    if (last && last.m === marked[i]) last.s += chars[i];
+    else parts.push({ s: chars[i], m: marked[i] });
+  }
+  return (
+    <>
+      {start > 0 && '…'}
+      {parts.map((p, i) => (p.m ? <mark key={i}>{p.s}</mark> : <Fragment key={i}>{p.s}</Fragment>))}
+      {start + 160 < chars.length && '…'}
+    </>
+  );
+}
+
 /** One chat in the list: dark film when read, lit in the contact's colour when there is something new. */
 function Strip(props: { contact: Contact; last?: Message; hidePreview: boolean; active: boolean; big: boolean; onOpen: () => void }) {
   const { contact: c, last } = props;
@@ -315,6 +434,8 @@ function Chat(props: {
   messages: Message[];
   prefs: Prefs;
   replyId: string | null;
+  focusId: string | null;
+  onFocused: () => void;
   onCancelReply: () => void;
   onBack: () => void;
   onOptions: () => void;
@@ -369,6 +490,17 @@ function Chat(props: {
     void el.offsetWidth; // restart the animation
     el.classList.add('flash');
   }
+
+  // Opened from a search result: go to that message once it has loaded.
+  const target = props.focusId && messages.some((m) => m.id === props.focusId) ? props.focusId : null;
+  useEffect(() => {
+    if (!target) return;
+    const f = requestAnimationFrame(() => {
+      jumpTo(target);
+      props.onFocused();
+    });
+    return () => cancelAnimationFrame(f);
+  }, [target]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Stay at the newest message while photos decode and text resizes, but do not
   // pull someone down who has scrolled up to read.

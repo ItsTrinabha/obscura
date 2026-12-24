@@ -47,7 +47,7 @@ Then:
 
 1. Open the app, pick a display name and a passphrase. Your keys are generated in your browser.
 2. Click **Invite** and send the link or QR code to a friend. They open it, create an account, and an encrypted session starts automatically.
-3. Chat, reply, react, record voice messages, attach photos/videos/files (or drag and drop), set disappearing messages, delete for everyone.
+3. Chat, reply, react, search all chats on the device, record voice messages, attach photos/videos/files (or drag and drop), set disappearing messages, delete for everyone.
 4. Click **Verify safety number** and compare the 60 digits in person to rule out any interception.
 
 > For real use, serve it over HTTPS (the `https` profile does this). A web app's code comes from its server, so TLS is what stops a network attacker from tampering with it. See [Threat model](#threat-model).
@@ -206,7 +206,7 @@ sequenceDiagram
 ## Tests
 
 ```bash
-npm test              # 76 unit + integration tests (vitest)
+npm test              # 78 unit + integration tests (vitest)
 npm start &           # then, in another shell:
 npx playwright install chromium   # once, if you don't have it
 npm run e2e           # 12-step test with two real browsers
@@ -215,6 +215,7 @@ npm run e2e           # 12-step test with two real browsers
 * **Protocol (21):** PQXDH agreement, signature/KEM tampering, missing one-time keys, 40-message ping-pong, out-of-order and cross-step delayed delivery, replay rejection, bit-flip rejection with session survival, **PQ downgrade rejection**, skipped-key DoS bound, **forward secrecy**, **post-compromise security** (an attacker holding Bob's full state can read the next message but nothing after healing), state persistence.
 * **Primitives (17):** sealed-sender hiding + impersonation resistance, attachment truncation/reordering/tamper detection, padding, vault wrong-passphrase and slot-swap detection, safety-number symmetry, request-signature forgery/replay/skew.
 * **End to end over a real server (15):** text, receipts, 3 MB video, server-side plaintext scan of the DB and blob store, sealed-sender check on stored envelopes, offline queueing, simultaneous session initiation, WebSocket push, access-key enforcement and block/revoke, disappearing messages, safety numbers, encryption at rest + lock/unlock, prekey exhaustion fallback to the PQ last-resort key, unsigned/forged/replayed request rejection, security headers, account deletion.
+* **Search (2):** across chats, case and accents ignored, deleted messages never found, nothing sent to the server.
 * **Attacks (9):** locking in the middle of work, two tabs sharing one ratchet, forged `X-Forwarded-For`, uploads from strangers, storage and mailbox flooding, disguised file names, path tricks in attachment references, replayed first messages.
 * **Interactions over a real server (8):** voice messages, replies, reactions (changed, taken back, late arrivals, non-emoji rejected), delete for everyone, refusing to delete someone else's message, a deletion that overtakes its message, no files left behind.
 * **Browser E2E (12 steps):** two isolated Chromium profiles create accounts, exchange an invite, send text, a PNG photo, a WebM video and a PDF, check read receipts, compare safety numbers, inspect the server view, lock/unlock, and assert IndexedDB holds only ciphertext and the page triggers **zero CSP violations**.

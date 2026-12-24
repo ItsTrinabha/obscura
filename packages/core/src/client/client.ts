@@ -94,6 +94,16 @@ export interface Message {
   deleted?: boolean;
 }
 
+export interface SearchHit {
+  contactId: string;
+  message: Message;
+}
+
+/** Lower case without accents, so "cafe" finds "Café". Keeps one character per character for highlighting. */
+export function fold(s: string): string {
+  return [...s].map((ch) => ch.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().slice(0, 1) || ch).join('');
+}
+
 export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
 
 interface IdentityRecord {
@@ -734,6 +744,28 @@ export class ObscuraClient {
       throw e;
     }
     return msg;
+  }
+
+  /**
+   * Search decrypted messages on this device. Nothing is sent and no index is kept:
+   * each search reads the encrypted store, so a stolen device reveals nothing extra.
+   * Matching ignores case and accents; deleted and system messages are skipped.
+   */
+  async search(query: string, opts: { contactId?: string; limit?: number } = {}): Promise<SearchHit[]> {
+    const terms = fold(query).split(/\s+/).filter(Boolean).slice(0, 8);
+    if (!terms.length) return [];
+    const limit = Math.min(opts.limit ?? 100, 500);
+    const hits: SearchHit[] = [];
+    const contacts = (await this.contacts()).filter((c) => !opts.contactId || c.id === opts.contactId);
+    for (const c of contacts) {
+      for (const m of await this.messages(c.id)) {
+        if (m.dir === 'system' || m.deleted) continue;
+        const text = m.text ?? m.file?.name ?? '';
+        const hay = fold(text);
+        if (terms.every((t) => hay.includes(t))) hits.push({ contactId: c.id, message: m });
+      }
+    }
+    return hits.sort((a, b) => b.message.ts - a.message.ts).slice(0, limit);
   }
 
   /** React to a message, or pass null to take the reaction back. */

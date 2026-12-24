@@ -243,6 +243,22 @@ await voice.getByRole('button', { name: 'Pause' }).click();
 if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/voice.png` });
 log('Voice message recorded, delivered and played; cancelling sends nothing');
 
+// Search: across chats, opens the right message, and changes nothing on the server
+const before = await alice.page.evaluate(() => performance.getEntriesByType('resource').length);
+await alice.page.getByRole('button', { name: 'Search messages' }).click();
+await alice.page.getByRole('searchbox', { name: 'Search all chats' }).fill('CIPHERTEXT');
+const hit = alice.page.getByRole('navigation', { name: 'Search results' }).getByRole('button').first();
+await hit.waitFor();
+assert((await hit.locator('mark').first().innerText()).toLowerCase() === 'ciphertext', 'match is highlighted');
+if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/search.png` });
+assert((await alice.page.evaluate(() => performance.getEntriesByType('resource').length)) === before, 'searching makes no network requests');
+await hit.click();
+await alice.page.waitForFunction(() => document.activeElement?.closest('.bubble')?.textContent?.includes('ciphertext'));
+await alice.page.getByRole('searchbox').press('Escape');
+await alice.page.getByRole('searchbox').waitFor({ state: 'detached' });
+await alice.page.waitForFunction(() => document.activeElement?.id === 'open-search');
+log('Search finds messages on this device only and jumps to them');
+
 // Inspector
 await alice.page.locator('.bubble-row.in .msg-menu').first().click();
 await alice.page.getByRole('button', { name: 'How this was encrypted' }).click();
@@ -313,7 +329,9 @@ const leaks = await alice.page.evaluate(async () => {
     q.onsuccess = () => r(q.result);
   });
   const text = all.map((v) => new TextDecoder('latin1').decode(new Uint8Array(v))).join('');
-  return ['Hi Bob', 'photo and a video', 'Bob', 'sunset.png', 'secretKey'].filter((s) => text.includes(s));
+  // Records are JSON, so a leaked name would appear as "name":"Bob". A bare 3-letter word turns up in
+  // about 2% of runs by chance in this much random ciphertext.
+  return ['Hi Bob', 'photo and a video', '"name":"Bob"', '"Bob"', 'sunset.png', 'secretKey'].filter((s) => text.includes(s));
 });
 assert(leaks.length === 0, 'IndexedDB leaks: ' + leaks.join(','));
 log('Browser storage (IndexedDB) contains only ciphertext');
