@@ -71,6 +71,7 @@ export const defaultConfig = (): ServerConfig => ({
 const ID_RE = /^[a-z2-7]{32}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 const MAX_ENVELOPE = 256 * 1024;
+const MAX_SIGNAL = 1024;
 const MAX_MAILBOX = 5000;
 const MAX_MAILBOX_BYTES = 64 * 1024 * 1024;
 const MAX_BATCH_BYTES = 4 * 1024 * 1024;
@@ -488,8 +489,8 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
   const insertEnvelope = db.prepare('INSERT INTO envelopes (id, account_id, data, received_hour) VALUES (?, ?, ?, ?)');
   const countEnvelopes = db.prepare('SELECT COUNT(*) AS n FROM envelopes WHERE account_id = ?');
 
-  app.put('/v1/messages/:id', { bodyLimit: MAX_ENVELOPE }, async (req, reply) => {
-    limiter.check(`ip-send:${clientIp(req)}`, 240, 60_000);
+  /** Delivery needs the recipient's access key. Returns the recipient's account ID. */
+  function checkAccess(req: FastifyRequest): string {
     const target = (req.params as { id: string }).id;
     const access = req.headers['x-obscura-access'];
     // Same answer for "no such account" and "wrong key": the endpoint cannot be used to enumerate accounts.
@@ -499,6 +500,12 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
     const provided = sha256(Buffer.from(access, 'base64url'));
     const expected = a ? Buffer.from(a.access_hash) : randomBytes(32);
     if (!timingSafeEqual(provided, expected) || !a) throw deny;
+    return target;
+  }
+
+  app.put('/v1/messages/:id', { bodyLimit: MAX_ENVELOPE }, async (req, reply) => {
+    limiter.check(`ip-send:${clientIp(req)}`, 240, 60_000);
+    const target = checkAccess(req);
     const data = req.body as Buffer;
     if (!Buffer.isBuffer(data) || data.length < 64) throw new HttpError(400, 'envelope required');
     const full = (countEnvelopes.get(target) as { n: number }).n >= MAX_MAILBOX || (mailboxBytes.get(target) as { n: number }).n + data.length > MAX_MAILBOX_BYTES;
@@ -509,6 +516,24 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
     const live = sockets.get(target);
     for (const ws of live ?? []) ws.send(payload);
     if (!live?.size) wake(target);
+    reply.code(202);
+    return { ok: true };
+  });
+
+  /**
+   * Typing and online signals: sealed envelopes like any other, but handed only to
+   * devices connected right now. They are never stored, never queued and never
+   * cause a push; with nobody connected they are dropped. The answer is the same
+   * either way, so it does not reveal whether the recipient is online.
+   */
+  app.put('/v1/signals/:id', { bodyLimit: MAX_SIGNAL }, async (req, reply) => {
+    limiter.check(`ip-signal:${clientIp(req)}`, 600, 60_000);
+    const target = checkAccess(req);
+    const data = req.body as Buffer;
+    if (!Buffer.isBuffer(data) || data.length < 64) throw new HttpError(400, 'envelope required');
+    limiter.check(`signal-to:${target}`, 1200, 60_000);
+    const payload = JSON.stringify({ type: 'signal', data: data.toString('base64url') });
+    for (const ws of sockets.get(target) ?? []) ws.send(payload);
     reply.code(202);
     return { ok: true };
   });
