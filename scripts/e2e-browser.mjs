@@ -8,6 +8,8 @@
  *   BASE_URL=http://localhost:8080 node scripts/e2e-browser.mjs [--screenshots]
  */
 import { chromium } from 'playwright';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 
 const BASE = process.env.BASE_URL ?? 'http://localhost:8080';
 const SHOTS = process.argv.includes('--screenshots');
@@ -19,6 +21,17 @@ const log = (s) => console.log(`  ${++step}. ${s}`);
 const assert = (c, m) => {
   if (!c) throw new Error('ASSERTION FAILED: ' + m);
 };
+
+const axeSource = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
+/** axe-core audit of part of the page (WCAG 2.2 A and AA). Fails the run on any violation. */
+async function audit(page, selector, what) {
+  if (!(await page.evaluate(() => 'axe' in window))) await page.evaluate(axeSource);
+  const found = await page.evaluate(
+    (sel) => window.axe.run(sel, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }).then((r) => r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)),
+    selector,
+  );
+  assert(found.length === 0, `accessibility problems in ${what}: ${found.join('; ')}`);
+}
 
 const browser = await chromium.launch({ executablePath: exe, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 
@@ -66,7 +79,7 @@ async function newUser(name, viewport = { width: 1280, height: 800 }) {
   const page = await ctx.newPage();
   page.on('console', (m) => {
     const t = m.text();
-    if (m.type() === 'error' && !/WebSocket connection .* failed/.test(t)) problems.push(`[${name} console] ${t}`);
+    if (m.type() === 'error' && !/WebSocket connection .* failed|ERR_INTERNET_DISCONNECTED/.test(t)) problems.push(`[${name} console] ${t}`);
     if (/Content Security Policy|Refused to/.test(t)) problems.push(`[${name} CSP] ${t}`);
   });
   page.on('pageerror', (e) => problems.push(`[${name} pageerror] ${e.message}`));
@@ -335,6 +348,66 @@ const leaks = await alice.page.evaluate(async () => {
 });
 assert(leaks.length === 0, 'IndexedDB leaks: ' + leaks.join(','));
 log('Browser storage (IndexedDB) contains only ciphertext');
+
+// Install as an app: the offer is accessible, the offline shell caches the app and never data
+{
+  const p = alice.page; // locked itself when the second tab took over
+  await p.getByLabel('Passphrase').fill('correct horse battery staple 42');
+  await p.getByRole('button', { name: 'Unlock' }).click();
+  await p.getByRole('button', { name: 'New chat' }).waitFor({ timeout: 20000 });
+  await p.evaluate(() => {
+    const e = new Event('beforeinstallprompt', { cancelable: true });
+    e.prompt = async () => {};
+    e.userChoice = Promise.resolve({ outcome: 'dismissed' });
+    window.dispatchEvent(e);
+  });
+  const offer = p.getByRole('complementary', { name: 'Install Obscura' });
+  await offer.waitFor();
+  for (const theme of ['Darkroom', 'Daylight']) {
+    await p.getByRole('button', { name: 'Display' }).click();
+    await p.getByRole('button', { name: theme }).click();
+    await p.getByRole('button', { name: 'Install Obscura' }).waitFor(); // the Display dialog offers it too
+    await audit(p, '.modal', `the Display dialog (${theme})`);
+    await p.keyboard.press('Escape');
+    await audit(p, '.install', `the install offer (${theme})`);
+  }
+  await p.getByRole('button', { name: 'Display' }).click();
+  await p.getByRole('button', { name: 'Match device' }).click();
+  await p.keyboard.press('Escape');
+  await offer.getByRole('button', { name: 'Not now' }).focus();
+  await p.keyboard.press('Enter');
+  await offer.waitFor({ state: 'detached' });
+  await p.waitForFunction(() => document.activeElement?.classList.contains('new-chat'));
+
+  const manifest = await p.evaluate(async () => {
+    const href = document.querySelector('link[rel=manifest]').href;
+    return (await fetch(href)).json();
+  });
+  assert(manifest.display === 'standalone' && manifest.icons.length >= 3, 'web app manifest');
+  const sw = await p.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    const keys = [];
+    for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) keys.push(new URL(r.url).pathname);
+    return { scope: new URL(reg.scope).pathname, keys, controlled: !!navigator.serviceWorker.controller };
+  });
+  assert(sw.scope === '/' && sw.controlled, 'service worker controls the page');
+  assert(sw.keys.includes('/') && sw.keys.some((k) => k.startsWith('/assets/')), 'app shell cached: ' + JSON.stringify(sw.keys));
+  assert(!sw.keys.some((k) => k.startsWith('/v1')), 'no API responses or encrypted blobs cached: ' + sw.keys.filter((k) => k.startsWith('/v1')).join(','));
+  const cached = await p.evaluate(async () => {
+    let text = '';
+    for (const name of await caches.keys()) {
+      const c = await caches.open(name);
+      for (const r of await c.keys()) if (!/\.(woff2?|png)$/.test(r.url)) text += await (await c.match(r)).text();
+    }
+    return text;
+  });
+  assert(!['Hi Bob', 'photo and a video', 'sunset.png', 'Bob'].some((s) => cached.includes(s)), 'cache holds no messages or names');
+  await alice.ctx.setOffline(true);
+  await p.reload();
+  await p.getByRole('button', { name: 'Unlock' }).waitFor({ timeout: 15000 });
+  await alice.ctx.setOffline(false);
+  log('Installable: accessible install offer, manifest, offline app shell, nothing but the app in the cache');
+}
 
 if (SHOTS) {
   await bob.page.setViewportSize({ width: 390, height: 844 });

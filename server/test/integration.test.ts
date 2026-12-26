@@ -311,6 +311,12 @@ describe('end to end over a real server', () => {
     expect(res.headers.get('x-frame-options')).toBe('DENY');
     expect(res.headers.get('referrer-policy')).toBe('no-referrer');
     expect(res.headers.get('cache-control')).toBe('no-store');
+    // Trusted Types stay enforced; the only policy allowed is the one that names the service worker.
+    const csp = res.headers.get('content-security-policy')!;
+    expect(csp).toContain("require-trusted-types-for 'script'");
+    expect(csp).toMatch(/trusted-types obscura-sw(;|$)/);
+    expect(csp).toContain("worker-src 'self'");
+    expect(csp).toContain("manifest-src 'self'");
   });
 
   it('account deletion wipes everything server-side', async () => {
