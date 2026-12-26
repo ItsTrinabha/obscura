@@ -57,6 +57,15 @@ export function App() {
     });
   }, [client, lock]);
 
+  // Online status (when shared) follows whether the app is on screen.
+  useEffect(() => {
+    if (!client) return;
+    const update = () => client.setActive(document.visibilityState === 'visible');
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, [client]);
+
   // Auto-lock after inactivity: keys are wiped from memory, the vault needs the passphrase again.
   useEffect(() => {
     if (!client) return;

@@ -256,6 +256,25 @@ await voice.getByRole('button', { name: 'Pause' }).click();
 if (SHOTS) await alice.page.screenshot({ path: `${shotDir}/voice.png` });
 log('Voice message recorded, delivered and played; cancelling sends nothing');
 
+// Typing and online status: off by default, shown only when both share, gone when typing stops
+for (const u of [alice, bob]) {
+  await u.page.getByRole('button', { name: 'Display' }).click();
+  const share = u.page.getByRole('switch', { name: 'Share typing and online status' });
+  assert((await share.getAttribute('aria-checked')) === 'false', 'status sharing is off by default');
+  await share.click();
+  await u.page.getByText('Sharing typing and online status.').waitFor();
+  if (u === alice) await audit(u.page, '.modal', 'the typing and online setting');
+  await u.page.keyboard.press('Escape');
+}
+const presence = alice.page.locator('.chat-head .presence');
+await presence.filter({ hasText: 'Bob is online' }).waitFor({ timeout: 15000 });
+await bob.page.getByLabel('Message Alice').pressSequentially('Typing slowly', { delay: 40 });
+await presence.filter({ hasText: 'Bob is typing' }).waitFor({ timeout: 15000 });
+await audit(alice.page, '.chat-head', 'the chat header showing typing');
+await bob.page.getByLabel('Message Alice').fill('');
+await presence.filter({ hasText: 'Bob is online' }).waitFor({ timeout: 15000 });
+log('Typing and online status appear only when both share, and go away when typing stops');
+
 // Search: across chats, opens the right message, and changes nothing on the server
 const before = await alice.page.evaluate(() => performance.getEntriesByType('resource').length);
 await alice.page.getByRole('button', { name: 'Search messages' }).click();

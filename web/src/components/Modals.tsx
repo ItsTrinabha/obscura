@@ -553,6 +553,7 @@ export function DisplayModal(props: { client: ObscuraClient; prefs: Prefs; setPr
         <Toggle label="Reduce motion" help="No developing effect on new messages" on={prefs.reduceMotion} onChange={(reduceMotion) => setPrefs({ reduceMotion })} />
         <Toggle label="Plain colours" help="One colour for every chat" on={prefs.plainColours} onChange={(plainColours) => setPrefs({ plainColours })} />
       </div>
+      <PresenceSection client={props.client} />
       <NotificationsSection client={props.client} />
       <AppSection />
     </Modal>
@@ -621,6 +622,37 @@ function NotificationsSection(props: { client: ObscuraClient }) {
             : NOTIFY_STATUS.unsupported}
         </p>
       )}
+      <p role="status" className="fine">
+        {status}
+      </p>
+    </section>
+  );
+}
+
+function PresenceSection(props: { client: ObscuraClient }) {
+  const [on, setOn] = useState(props.client.sharingPresence);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  return (
+    <section className="app-install" aria-labelledby="presence-title">
+      <h3 id="presence-title">Typing and online</h3>
+      <Toggle
+        label="Share typing and online status"
+        help="Only with people who share theirs, so you see theirs too. Encrypted, and never stored by the server."
+        on={on}
+        onChange={async (want) => {
+          if (busy) return;
+          setBusy(true);
+          try {
+            await props.client.setPresenceSharing(want);
+            setOn(want);
+            setStatus(want ? 'Sharing typing and online status.' : 'Not sharing. Others no longer see when you are online or typing.');
+          } catch {
+            setStatus('Could not change this. Check your connection and try again.');
+          }
+          setBusy(false);
+        }}
+      />
       <p role="status" className="fine">
         {status}
       </p>
