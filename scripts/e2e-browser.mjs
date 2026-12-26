@@ -404,8 +404,16 @@ log('Browser storage (IndexedDB) contains only ciphertext');
   const registrationId = new Promise((r) => cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => e.registrations[0] && r(e.registrations[0].registrationId)));
   await cdp.send('ServiceWorker.enable');
   await cdp.send('ServiceWorker.deliverPushMessage', { origin: new URL(BASE).origin, registrationId: await registrationId, data: 'Bob: meet me at six' });
-  await p.waitForFunction(async () => (await (await navigator.serviceWorker.ready).getNotifications()).length > 0);
-  const shown = await p.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => `${n.title}|${n.body}`));
+  // waitForFunction does not wait for a promise, so poll inside the page.
+  const shown = await p.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    for (let i = 0; i < 100; i++) {
+      const list = await reg.getNotifications();
+      if (list.length) return list.map((n) => `${n.title}|${n.body}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return [];
+  });
   assert(shown.length === 1 && shown[0] === 'Obscura|New message', 'a push shows only "New message": ' + shown.join(','));
   await cdp.detach();
   await p.getByRole('button', { name: 'Display' }).click();
