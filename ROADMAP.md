@@ -12,7 +12,7 @@ no plaintext on the server or at rest, accessibility, and older clients still wo
       service worker that never caches decrypted data, "Add to home screen" prompt.
 - [x] **Notifications:** Web Push that says only "New message" (no name, no text);
       the server learns a push endpoint, never who sent what. Off by default.
-- [ ] **Typing indicator and online status, opt-in and off by default:** sent as
+- [x] **Typing indicator and online status, opt-in and off by default:** sent as
       encrypted messages; never stored by the server.
 - [ ] **Edit sent messages:** encrypted edit referring to the original ID, shown as
       "edited", same rules as delete for everyone.

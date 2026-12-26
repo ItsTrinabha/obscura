@@ -141,7 +141,8 @@ envelope = u8 1 | e.pub | len|C1 | len|C2
 
 Layer 1 hides the sender; layer 2 authenticates the sender to the recipient
 (only the holder of `IK_dh_S` can compute `k2`). `content` is
-`0x01 | len|prekeyHeader | len|ratchetMessage` or `0x02 | len|ratchetMessage`.
+`0x01 | len|prekeyHeader | len|ratchetMessage` or `0x02 | len|ratchetMessage`
+(or `0x03 | signal` for typing and online status, section 20).
 The server receives only `recipientId`, the envelope, and the recipient's
 access key.
 
@@ -326,3 +327,55 @@ so it could not name the sender even if it wanted to.
 (it appears in "What the server knows"). The push service learns that this device
 received something from this server, and when. Receipts, reactions and profile
 updates are envelopes too, so they can also cause a "New message" notification.
+
+## 20. Typing and online status
+
+Opt-in (off by default) and mutual. Signals do **not** go through the Double
+Ratchet: they are delivered only to connected devices and dropped otherwise, and
+each dropped ratchet message would leave a skipped message key on the other side.
+
+**Presence keys.** Turning sharing on gives every contact a fresh random 32-byte
+key `PK_out` in an ordinary end-to-end encrypted message
+`{t: "presence", k: base64url(PK_out)}`. Turning it off sends `{t: "presence",
+k: null}`. The receiver stores it as `PK_in` for that contact, inside the vault.
+A contact added later gets a key on the next heartbeat. Blocking deletes both
+keys. Older apps ignore the unknown payload type.
+
+**Who gets signals.** A device sends signals to a contact only if it shares its
+own status **and** holds that contact's `PK_in`, which means the contact shares
+too and runs an app that understands signals. Older apps never send a key, so
+they never receive a signal. A device that does not share ignores all signals.
+
+**Signal format.**
+
+```
+plain   = Pad_64(JSON {s: "typing" | "idle" | "online" | "offline", ts: unix-ms})
+content = 0x03 || XChaCha20-Poly1305(PK_out, random nonce, plain,
+                                     ad = "OBSCURA-SIGNAL-v1|" || senderId || "|" || recipientId)
+envelope = SealedSender(content)                 (section 6)
+PUT /v1/signals/{recipientId}   x-obscura-access: <recipient's access key>
+```
+
+All four kinds have the same size. The receiver checks the sealed sender
+against the contact's identity and decrypts with `PK_in`. The associated data
+binds the direction, so a signal cannot be reflected back or forwarded to
+another contact. It rejects timestamps more than 60 s away from its own clock,
+and any signal not newer than the last one from that contact (replays,
+reordering).
+
+**Timing.** While the app is unlocked, connected and visible: `online` on
+connect and every 45 s, believed for 100 s. When a contact comes online, the
+device answers once with its own `online`, in case that contact's first signal
+overtook its key. `typing` at most every 3 s while keys are pressed, believed
+for 7 s. `idle` after 5 s without a key press, on send or on clearing the box.
+`offline` when hidden, locked or switched off. State is kept in memory only.
+
+**Server.** `PUT /v1/signals/:id` takes the same access key as messages, at most
+1 KiB, and forwards `{type: "signal", data}` to the recipient's open WebSockets.
+It never stores, queues or pushes a signal. It answers `202` whether or not
+anyone was connected, so the answer does not reveal online status. Rate
+limits: 600 per minute per IP, 1200 per minute per recipient.
+
+**Metadata.** While two people share, the server can see that small envelopes go
+to a recipient at typing and heartbeat rhythm. That reveals activity, not who
+sent them or what they say. This is why it is off by default.

@@ -17,6 +17,7 @@
 | **At rest** | Everything on the device (keys, sessions, messages, media) is encrypted under an **Argon2id**-derived key (64 MiB). Auto-lock after 10 minutes. Only one tab can run an account at a time. |
 | **Install as an app** | Installable on phones and computers, with an offline app shell. The service worker caches only the app's own files: never API responses, encrypted envelopes or blobs, and never anything decrypted. |
 | **Notifications** | Off by default. When on, the server sends an **empty** Web Push and the phone shows only "New message": never who, never what. |
+| **Typing and online** | Opt-in and mutual: you see others' status only if you share yours. Sent encrypted and sealed, only to devices connected at that moment, and never stored by the server. |
 | **Primitives** | Only audited libraries (`@noble/*`). No hand-rolled crypto. `npm audit`: 0 vulnerabilities. |
 
 ---
@@ -52,7 +53,8 @@ Then:
 3. Chat, reply, react, search all chats on the device, record voice messages, attach photos/videos/files (or drag and drop), set disappearing messages, delete for everyone.
 4. Click **Verify safety number** and compare the 60 digits in person to rule out any interception.
 5. Optional: choose **Install** (or **Display → App**) to add Obscura to your home screen or dock. On iPhone and iPad, use **Share → Add to Home Screen**. The installed app starts even without a network and opens on the lock screen.
-6. Optional: **Display → Notifications → Notify me**. A notification says only "New message". On iPhone and iPad, install the app first.
+6. Optional: **Display → Typing and online**. Once you and a contact both turn it on, each of you sees when the other is online or typing.
+7. Optional: **Display → Notifications → Notify me**. A notification says only "New message". On iPhone and iPad, install the app first.
 
 > For real use, serve it over HTTPS (the `https` profile does this). A web app's code comes from its server, so TLS is what stops a network attacker from tampering with it. See [Threat model](#threat-model).
 
@@ -179,7 +181,7 @@ sequenceDiagram
 | Sealed envelopes addressed to you, until you fetch them | Message contents, or **who sent** an envelope |
 | Encrypted blobs and their padded sizes, until downloaded | File contents, names, types or exact sizes |
 | `SHA-256` of your access key | The access key itself |
-| Day you registered; envelope arrival rounded to the hour | IP addresses (not logged), read receipts, timers, profiles |
+| Day you registered; envelope arrival rounded to the hour | IP addresses (not logged), read receipts, timers, profiles, typing or online status (relayed live, never stored) |
 | Which account fetched whose prekeys (once, when a new chat starts) | Anything about later messages in that chat |
 | If you turned notifications on: your browser's push address | What the push was about: it has no content at all |
 
@@ -212,10 +214,10 @@ sequenceDiagram
 ## Tests
 
 ```bash
-npm test              # 98 unit + integration tests (vitest)
+npm test              # 109 unit + integration tests (vitest)
 npm start &           # then, in another shell:
 npx playwright install chromium   # once, if you don't have it
-npm run e2e           # 22-step test with two real browsers
+npm run e2e           # 23-step test with two real browsers
 ```
 
 * **Protocol (21):** PQXDH agreement, signature/KEM tampering, missing one-time keys, 40-message ping-pong, out-of-order and cross-step delayed delivery, replay rejection, bit-flip rejection with session survival, **PQ downgrade rejection**, skipped-key DoS bound, **forward secrecy**, **post-compromise security** (an attacker holding Bob's full state can read the next message but nothing after healing), state persistence.
@@ -226,7 +228,8 @@ npm run e2e           # 22-step test with two real browsers
 * **Interactions over a real server (8):** voice messages, replies, reactions (changed, taken back, late arrivals, non-emoji rejected), delete for everyone, refusing to delete someone else's message, a deletion that overtakes its message, no files left behind.
 * **Installed app (7):** the service worker answers only page loads and the app's own files, never `/v1/` (including percent-encoded tricks, other origins and writes); only complete, storable answers are cached; old versions are removed; the Trusted Types policy can name only `/sw.js`; the manifest and its icons are valid.
 * **Notifications (13):** only the push services of Chrome, Firefox, Safari and Windows are accepted as push addresses (internal addresses, look-alike domains, other ports, credentials and `http:` refused); subscribing needs a signed request; a waiting message sends one empty, correctly VAPID-signed push with no sender, text or size; a burst is one push; no push while the app is connected; dead subscriptions are forgotten; the built worker shows only "New message" even for a forged payload.
-* **Browser E2E (22 steps):** two isolated Chromium profiles create accounts, exchange an invite, send text, a PNG photo, a WebM video and a PDF, check read receipts, compare safety numbers, inspect the server view, lock/unlock, and assert IndexedDB holds only ciphertext and the page triggers **zero CSP violations**. Also: an axe-core accessibility audit of the install offer and Display dialog in both themes, keyboard dismissal, the service worker's cache holding only app files, the app starting with the network switched off, and notifications: off by default, only a push address reaches the server, and a push shows only "New message".
+* **Typing and online (11):** off by default; mutual (sharing alone shows and sends nothing); online, typing and idle arrive live and are never stored or pushed; stops when either side turns it off and after blocking; signals to offline devices are dropped with the same answer; wrong key, swapped sender or recipient, tampering, stale or future timestamps, replays and oversized signals are all rejected.
+* **Browser E2E (23 steps):** two isolated Chromium profiles create accounts, exchange an invite, send text, a PNG photo, a WebM video and a PDF, check read receipts, compare safety numbers, inspect the server view, lock/unlock, and assert IndexedDB holds only ciphertext and the page triggers **zero CSP violations**. Also: an axe-core accessibility audit of the install offer and Display dialog in both themes, keyboard dismissal, the service worker's cache holding only app files, the app starting with the network switched off, and notifications: off by default, only a push address reaches the server, and a push shows only "New message". Typing and online status: off by default, shown only once both people share, cleared when typing stops, with an axe-core audit of the chat header.
 
 ---
 
