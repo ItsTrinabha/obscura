@@ -48,6 +48,8 @@ export interface ServerView {
   createdDay: string;
   keys: KeyCounts;
   pendingEnvelopes: { id: string; bytes: number; receivedHour: string }[];
+  /** Where the server sends "something arrived" wake-ups, if notifications are on. */
+  pushEndpoint?: string | null;
   note: string;
 }
 
@@ -132,6 +134,17 @@ export class HttpApi {
   }
   async ackEnvelopes(ids: string[]): Promise<void> {
     if (ids.length) await this.req('DELETE', '/v1/messages', { json: { ids } });
+  }
+  /** The server's VAPID key, for PushManager.subscribe. Older servers answer 404. */
+  async pushKey(): Promise<string> {
+    return ((await (await this.req('GET', '/v1/push/key', { auth: false })).json()) as { publicKey: string }).publicKey;
+  }
+  /** Notifications on: the server may wake this endpoint, with an empty push, when something arrives. */
+  async setPush(endpoint: string): Promise<void> {
+    await this.req('PUT', '/v1/push', { json: { endpoint } });
+  }
+  async deletePush(): Promise<void> {
+    await this.req('DELETE', '/v1/push');
   }
   async uploadBlob(blob: Uint8Array): Promise<{ id: string; deleteToken: string }> {
     return (await this.req('POST', '/v1/blobs', { body: blob, headers: { [DIGEST_HEADER]: toHex(sha256(blob)) } })).json() as Promise<{ id: string; deleteToken: string }>;

@@ -51,6 +51,10 @@ export function openDb(dataDir: string): DB {
       received_hour INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS envelopes_by_account ON envelopes(account_id);
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS blobs (
       id TEXT PRIMARY KEY,
       delete_hash BLOB NOT NULL,
