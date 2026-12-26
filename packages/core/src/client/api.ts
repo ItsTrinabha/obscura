@@ -128,6 +128,14 @@ export class HttpApi {
       headers: { 'x-obscura-access': toB64(accessKey) },
     });
   }
+  /** Typing and online signals: like an envelope, but only handed to devices that are connected, and never stored. */
+  async sendSignal(recipientId: string, accessKey: Uint8Array, envelope: Uint8Array): Promise<void> {
+    await this.req('PUT', `/v1/signals/${recipientId}`, {
+      body: envelope,
+      auth: false,
+      headers: { 'x-obscura-access': toB64(accessKey) },
+    });
+  }
   async fetchEnvelopes(): Promise<QueuedEnvelope[]> {
     const list = (await (await this.req('GET', '/v1/messages')).json()) as { id: string; data: string }[];
     return list.map((e) => ({ id: e.id, data: fromB64(e.data) }));
@@ -158,7 +166,7 @@ export class HttpApi {
   }
 
   /** Real-time push. Returns a close function. Reconnects with backoff until closed. */
-  connectRealtime(handlers: { onEnvelope: (e: QueuedEnvelope) => void; onState?: (s: 'online' | 'offline') => void }): () => void {
+  connectRealtime(handlers: { onEnvelope: (e: QueuedEnvelope) => void; onSignal?: (data: Uint8Array) => void; onState?: (s: 'online' | 'offline') => void }): () => void {
     let closed = false;
     let ws: WebSocket | null = null;
     let delay = 500;
@@ -176,6 +184,8 @@ export class HttpApi {
           handlers.onState?.('online');
         } else if (msg.type === 'envelope') {
           handlers.onEnvelope({ id: msg.id, data: fromB64(msg.data) });
+        } else if (msg.type === 'signal' && typeof msg.data === 'string') {
+          handlers.onSignal?.(fromB64(msg.data));
         }
       };
       ws.onclose = () => {
