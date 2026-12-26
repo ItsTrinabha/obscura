@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "Obscura",
+  "short_name": "Obscura",
+  "description": "End-to-end encrypted messenger with post-quantum keys",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#140608",
+  "theme_color": "#140608",
+  "categories": ["social", "security"],
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
