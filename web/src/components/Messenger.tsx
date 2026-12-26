@@ -3,6 +3,7 @@ import type { ClientEvent, Contact, Message, ObscuraClient } from '@obscura/core
 import { fold, formatDuration, MAX_FILE_BYTES, SearchHit } from '@obscura/core';
 import { clock, dayLabel, fadesIn, formatBytes, INLINE_AUDIO, INLINE_IMAGE, INLINE_VIDEO, listTime, previewText, reactionName, summary } from '../format';
 import type { Prefs } from '../prefs';
+import { useInstall } from '../pwa';
 import { Alert, Back, Check, CheckCheck, Clock, Close, Dots, SearchIcon, File as FileIcon, Gear, Lock, Mic, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
 import { canRecord, VoicePlayer, VoiceRecorder } from './Voice';
 import { colourClass, KeyPattern, Perforations } from './KeyPattern';
@@ -256,6 +257,7 @@ export function Messenger(props: {
           </ul>
         </nav>
         )}
+        <InstallBanner />
         <div className="dock">
           <button onClick={() => setModal({ kind: 'security' })}>
             <Shield size={24} /> Security
@@ -349,6 +351,28 @@ export function Messenger(props: {
 }
 
 /** The text around the first match, with every search word marked. Plain React text: never HTML. */
+/** A quiet offer to install the app, shown until it is used or turned down. */
+function InstallBanner() {
+  const install = useInstall();
+  if (!install.suggest) return null;
+  // The banner disappears with the button that had focus: hand focus to something that stays.
+  const settle = () => setTimeout(() => document.querySelector<HTMLElement>('.dock .new-chat')?.focus());
+  return (
+    <aside className="install" aria-labelledby="install-title">
+      <p>
+        <b id="install-title">Install Obscura</b>
+        <span>Opens like an app and starts without the network. Your chats stay encrypted on this device.</span>
+      </p>
+      <div>
+        <button className="primary" onClick={() => void install.install().then(settle)}>
+          Install
+        </button>
+        <button onClick={() => (install.dismiss(), settle())}>Not now</button>
+      </div>
+    </aside>
+  );
+}
+
 function Highlight({ text, query }: { text: string; query: string }) {
   const chars = [...text];
   const folded = [...fold(text)];

@@ -6,6 +6,7 @@ import { Block, Close, Copy, Download, LinkIcon, Lock, Pencil, QR, Reply, Shield
 import { KeyPattern, Perforations } from './KeyPattern';
 import { formatBytes, reactionName, summary, TIMERS } from '../format';
 import { Prefs, SIZES } from '../prefs';
+import { isStandalone, useInstall } from '../pwa';
 
 /** Native <dialog>: the browser traps focus, makes the page behind inert and handles Escape. */
 export function Modal(props: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
@@ -551,6 +552,32 @@ export function DisplayModal(props: { prefs: Prefs; setPrefs: (p: Partial<Prefs>
         <Toggle label="Reduce motion" help="No developing effect on new messages" on={prefs.reduceMotion} onChange={(reduceMotion) => setPrefs({ reduceMotion })} />
         <Toggle label="Plain colours" help="One colour for every chat" on={prefs.plainColours} onChange={(plainColours) => setPrefs({ plainColours })} />
       </div>
+      <AppSection />
     </Modal>
+  );
+}
+
+function AppSection() {
+  const install = useInstall();
+  const [status, setStatus] = useState('');
+  let body: ReactNode;
+  if (isStandalone()) body = <p className="fine">Obscura is running as an installed app.</p>;
+  else if (install.available)
+    body = (
+      <>
+        <p className="fine">Opens like an app and starts without the network. Nothing decrypted is ever cached.</p>
+        <button onClick={() => void install.install().then((ok) => setStatus(ok ? 'Installed.' : 'Not installed.'))}>Install Obscura</button>
+      </>
+    );
+  else if (install.manual) body = <p className="fine">To install: open the Share menu, then choose Add to Home Screen.</p>;
+  else body = <p className="fine">To install, use Install app or Add to Home Screen in your browser's menu.</p>;
+  return (
+    <section className="app-install" aria-labelledby="app-install-title">
+      <h3 id="app-install-title">App</h3>
+      {body}
+      <p role="status" className="fine">
+        {status}
+      </p>
+    </section>
   );
 }
