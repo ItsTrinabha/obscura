@@ -35,6 +35,7 @@ import { formatSafetyNumber, safetyNumber } from '../safety.js';
 import { openEnvelope, sealEnvelope } from '../sealed.js';
 import { createVault, KdfParams, KV, SecureStore, unlockVault, VaultHeader, wipedKeySlot } from '../vault.js';
 import { ApiError, HttpApi, PreKeyUpload, QueuedEnvelope, ServerView } from './api.js';
+import { decodeSignal, encodeSignal, HEARTBEAT_MS, Presence, PresenceTracker, Signal, TYPING_IDLE_MS, TYPING_REFRESH_MS } from './presence.js';
 
 // ---------------------------------------------------------------- types
 
@@ -49,6 +50,9 @@ export interface Contact {
   unread: number;
   addedAt: number;
   lastActivity: number;
+  /** Typing and online status (opt-in): our key for signals to them, and theirs for signals to us. */
+  presenceOut?: string | null;
+  presenceIn?: string | null;
 }
 
 export interface FileInfo {
@@ -137,6 +141,8 @@ interface AccountRecord {
   pqLastResort: StoredPqPreKey[];
   nextKeyId: number;
   createdAt: number;
+  /** Share typing and online status with contacts who share theirs. Off unless turned on. */
+  sharePresence?: boolean;
 }
 
 interface PreKeyStore {
@@ -157,7 +163,8 @@ type Payload =
   | { t: 'delete'; id: string; p?: ProfileJSON }
   | { t: 'receipt'; kind: 'delivered' | 'read'; ids: string[]; p?: ProfileJSON }
   | { t: 'profile'; p: ProfileJSON }
-  | { t: 'timer'; timer: number; p?: ProfileJSON };
+  | { t: 'timer'; timer: number; p?: ProfileJSON }
+  | { t: 'presence'; k: string | null; p?: ProfileJSON };
 
 interface ProfileJSON {
   name: string;
@@ -182,6 +189,7 @@ export type ClientEvent =
   | { type: 'messages-removed'; contactId: string; ids: string[] }
   | { type: 'contact'; contact: Contact }
   | { type: 'connection'; state: 'online' | 'offline' }
+  | { type: 'presence'; contactId: string; presence: Presence }
   | { type: 'taken-over' } // unlocked somewhere else on this device: this instance must lock
   | { type: 'error'; error: string };
 
@@ -252,6 +260,13 @@ export class ObscuraClient {
   /** Random name of this running instance, so only one at a time advances the encryption state. */
   private owner = newId();
   private handled = new Set<string>();
+  private presenceState = new PresenceTracker();
+  /** The app is open and visible: only then do we tell anyone we are online. */
+  private active = false;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private typingTo = new Map<string, { sent: number; idle: ReturnType<typeof setTimeout> }>();
+  /** Who gets our signals, kept ready so going offline can still be said while locking. */
+  private signalTargets: { id: string; identity: PublicIdentity; accessKey: Uint8Array; key: Uint8Array }[] = [];
 
   private constructor(private store: SecureStore, private kv: KV, private account: AccountRecord) {
     this.identity = identityFromRecord(account.identity);
@@ -396,12 +411,13 @@ export class ObscuraClient {
     if (opts.realtime !== false && !this.stopRealtime) {
       this.stopRealtime = this.api.connectRealtime({
         onEnvelope: (e) => void this.handleEnvelopes([e]).catch(() => undefined),
+        onSignal: (data) => void this.handleSignal(data).catch(() => undefined),
         onState: (s) => {
           // stopRealtime is null once locked: the keys are wiped, so there is nothing to sign with.
           if (s === 'offline' && this.stopRealtime) void this.ensureRegistered().catch(() => undefined);
           this.online = s === 'online';
           this.emit({ type: 'connection', state: s });
-          if (s === 'online') void this.sync().catch(() => undefined);
+          if (s === 'online') void this.sync().then(() => this.presenceTick()).catch(() => undefined);
         },
       });
     }
@@ -456,6 +472,7 @@ export class ObscuraClient {
 
   /** Lock: stop networking and wipe key material from memory. */
   lock(): void {
+    this.endPresence();
     this.stopRealtime?.();
     this.stopRealtime = null;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
@@ -628,7 +645,9 @@ export class ObscuraClient {
       const c = await this.getContact(contactId);
       if (!c) return;
       c.blocked = true;
+      c.presenceOut = c.presenceIn = null;
       await this.saveContact(c);
+      this.presenceState.forget(contactId);
     });
     await this.rotateAccessKey();
   }
@@ -1131,7 +1150,158 @@ export class ObscuraClient {
       await this.appendMessage(senderId, { id: newId(), dir: 'system', ts: Date.now(), text: timerText(c.name, c.timer) });
     } else if (payload.t === 'profile') {
       await this.saveContact(c);
+    } else if (payload.t === 'presence') {
+      // Their key for signals to us, or null when they stop sharing.
+      const k = typeof payload.k === 'string' && /^[A-Za-z0-9_-]{43}$/.test(payload.k) ? payload.k : null;
+      if (payload.k !== null && !k) return;
+      c.presenceIn = k;
+      await this.saveContact(c);
+      if (!k) {
+        this.presenceState.forget(senderId);
+        this.emit({ type: 'presence', contactId: senderId, presence: this.presenceState.get(senderId) });
+      }
+      after.push(() => this.presenceTick());
     }
+  }
+
+  // ------------------------------------------------------------ typing and online status
+
+  get sharingPresence(): boolean {
+    return !!this.account.sharePresence;
+  }
+
+  /** What we know right now: always "not online, not typing" unless both sides share. */
+  presence(contactId: string): Presence {
+    return this.account.sharePresence ? this.presenceState.get(contactId) : { online: false, typing: false };
+  }
+
+  /**
+   * Turn sharing on or off. On: every contact gets a fresh presence key inside an
+   * end-to-end encrypted message. Off: they are told to forget it, and nothing more is sent.
+   */
+  async setPresenceSharing(on: boolean): Promise<void> {
+    if (!on) this.broadcast('offline');
+    const changed = await this.mutex.run(async () => {
+      this.account.sharePresence = on;
+      await this.store.put('account', this.account);
+      const out: { id: string; k: string | null }[] = [];
+      for (const c of await this.contacts()) {
+        if (c.blocked || !c.accessKey || !c.identity) continue;
+        const k = on ? toB64(randomBytes(32)) : null;
+        if (!on && !c.presenceOut) continue;
+        c.presenceOut = k;
+        await this.saveContact(c);
+        out.push({ id: c.id, k });
+      }
+      return out;
+    });
+    if (!on) {
+      this.presenceState.clear();
+      this.signalTargets = [];
+      if (this.heartbeat) clearInterval(this.heartbeat);
+      this.heartbeat = null;
+    }
+    for (const { id, k } of changed) await this.sendPayload(id, { t: 'presence', k }).catch(() => undefined);
+    await this.presenceTick();
+  }
+
+  /** The app is open and visible (true) or hidden (false). Online status follows it. */
+  setActive(active: boolean): void {
+    if (this.active === active) return;
+    this.active = active;
+    if (!active) {
+      this.broadcast('offline');
+      for (const t of this.typingTo.values()) clearTimeout(t.idle);
+      this.typingTo.clear();
+    }
+    void this.presenceTick().catch(() => undefined);
+  }
+
+  /** Called on each key press in a chat. Throttled; "idle" follows by itself when typing stops. */
+  typing(contactId: string): void {
+    if (!this.account.sharePresence || !this.active) return;
+    const now = Date.now();
+    const t = this.typingTo.get(contactId);
+    if (t) clearTimeout(t.idle);
+    const idle = setTimeout(() => this.stopTyping(contactId), TYPING_IDLE_MS);
+    if (t && now - t.sent < TYPING_REFRESH_MS) return void (t.idle = idle);
+    this.typingTo.set(contactId, { sent: now, idle });
+    this.signalTo(contactId, 'typing');
+  }
+
+  /** The message was sent or the text cleared. */
+  stopTyping(contactId: string): void {
+    const t = this.typingTo.get(contactId);
+    if (!t) return;
+    clearTimeout(t.idle);
+    this.typingTo.delete(contactId);
+    this.signalTo(contactId, 'idle');
+  }
+
+  /** Refresh who may receive our signals, offer keys to contacts who have none, and say we are online. */
+  private async presenceTick(): Promise<void> {
+    if (!this.account.sharePresence || this.store.isClosed) return;
+    const offers: { id: string; k: string }[] = [];
+    const targets: typeof this.signalTargets = [];
+    await this.mutex.run(async () => {
+      for (const c of await this.contacts()) {
+        if (c.blocked || !c.accessKey || !c.identity) continue;
+        if (!c.presenceOut) {
+          c.presenceOut = toB64(randomBytes(32)); // a contact added since sharing was turned on
+          await this.saveContact(c);
+          offers.push({ id: c.id, k: c.presenceOut });
+        }
+        // Only to contacts who share too: they hold our key, and an app that has never sent a key never gets a signal.
+        if (c.presenceIn) targets.push({ id: c.id, identity: identityFromJSON(c.identity), accessKey: fromB64(c.accessKey), key: fromB64(c.presenceOut) });
+      }
+    });
+    this.signalTargets = targets;
+    for (const { id, k } of offers) await this.sendPayload(id, { t: 'presence', k }).catch(() => undefined);
+    if (this.active && this.online) {
+      this.broadcast('online');
+      if (!this.heartbeat) this.heartbeat = setInterval(() => void this.presenceTick().catch(() => undefined), HEARTBEAT_MS);
+    } else if (this.heartbeat) {
+      clearInterval(this.heartbeat);
+      this.heartbeat = null;
+    }
+  }
+
+  private broadcast(s: Signal): void {
+    for (const t of this.signalTargets) this.signalTo(t.id, s);
+  }
+
+  /** Fire and forget: a lost signal only means a status shows a little late. */
+  private signalTo(contactId: string, s: Signal): void {
+    const t = this.signalTargets.find((x) => x.id === contactId);
+    if (!t || !this.account.sharePresence || this.store.isClosed) return;
+    const envelope = sealEnvelope(this.identity, t.identity, encodeSignal(t.key, this.accountId, t.id, s));
+    void this.api.sendSignal(t.id, t.accessKey, envelope).catch(() => undefined);
+  }
+
+  private endPresence(): void {
+    if (this.active && !this.store.isClosed) this.broadcast('offline');
+    this.active = false;
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+    for (const t of this.typingTo.values()) clearTimeout(t.idle);
+    this.typingTo.clear();
+    this.presenceState.clear();
+    this.signalTargets = [];
+  }
+
+  private async handleSignal(data: Uint8Array): Promise<void> {
+    if (!this.account.sharePresence || this.store.isClosed) return;
+    const { sender, content } = openEnvelope(this.identity, data);
+    const senderId = deriveAccountId(sender.sigPub);
+    const c = await this.getContact(senderId);
+    if (!c || c.blocked || !c.presenceIn || !c.identity || !sameIdentity(identityFromJSON(c.identity), sender)) return;
+    const { s, ts } = decodeSignal(fromB64(c.presenceIn), senderId, this.accountId, content);
+    const wasOnline = this.presenceState.get(senderId).online;
+    if (!this.presenceState.apply(senderId, s, ts)) return;
+    this.emit({ type: 'presence', contactId: senderId, presence: this.presenceState.get(senderId) });
+    // They just came online and may not have heard from us yet (our "online" can overtake our key): answer once.
+    // They already count us as online when this reaches them, so they do not answer back.
+    if (!wasOnline && s === 'online' && this.active && this.online) this.signalTo(senderId, 'online');
   }
 
   private async downloadFile(contactId: string, messageId: string, f: FilePointerJSON, fileId: string): Promise<void> {

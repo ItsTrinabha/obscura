@@ -160,6 +160,14 @@ input, textarea, select { width: 100%; min-height: 3.25rem; border: none; border
 .install span { color: var(--muted); font-size: .9375rem; }
 .install div { display: flex; flex-wrap: wrap; gap: .5rem; }
 .install button { flex: 1 1 auto; }
+/* Under a chat's name, on the contact's colour: "online" after a small square, "typing" with three dots developing. */
+.presence { font-size: .9375rem; font-weight: 700; color: inherit; }
+.presence.online::before, .presence.typing::before { content: ''; display: inline-block; width: .55em; height: .55em; margin-right: .4em; background: currentColor; vertical-align: .05em; }
+.typing-dots { display: inline-flex; gap: .2em; margin-left: .25em; }
+.typing-dots i { width: .3em; height: .3em; background: currentColor; animation: dots 1.2s infinite ease-in-out; }
+.typing-dots i:nth-child(2) { animation-delay: .2s; }
+.typing-dots i:nth-child(3) { animation-delay: .4s; }
+@keyframes dots { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 .app-install { display: grid; gap: .5rem; margin-top: 1rem; }
 .dock { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; padding: .6rem .75rem calc(.75rem + env(safe-area-inset-bottom)); }
 .dock button { border: none; flex-direction: column; gap: .25rem; padding: .25rem; }

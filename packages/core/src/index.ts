@@ -11,3 +11,4 @@ export * from './vault.js';
 export * from './auth.js';
 export * from './client/api.js';
 export * from './client/client.js';
+export * from './client/presence.js';

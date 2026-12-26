@@ -378,6 +378,38 @@ function InstallBanner() {
   );
 }
 
+/** "online" or "typing…", only when both people share their status. Announced politely to screen readers. */
+function PresenceLine(props: { client: ObscuraClient; contactId: string; name: string }) {
+  const { client, contactId } = props;
+  const [p, setP] = useState(() => client.presence(contactId));
+  useEffect(() => {
+    setP(client.presence(contactId));
+    const off = client.on((e) => e.type === 'presence' && e.contactId === contactId && setP(e.presence));
+    // Statuses expire on their own when signals stop arriving.
+    const t = setInterval(() => setP((old) => {
+      const now = client.presence(contactId);
+      return now.online === old.online && now.typing === old.typing ? old : now;
+    }), 1000);
+    return () => {
+      off();
+      clearInterval(t);
+    };
+  }, [client, contactId]);
+  const word = p.typing ? 'typing' : p.online ? 'online' : '';
+  return (
+    <p className={`presence ${word}`} role="status">
+      {word && <span className="sr-only">{props.name} is </span>}
+      {word === 'typing' ? (
+        <>
+          typing<span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>
+        </>
+      ) : (
+        word
+      )}
+    </p>
+  );
+}
+
 function Highlight({ text, query }: { text: string; query: string }) {
   const chars = [...text];
   const folded = [...fold(text)];
@@ -561,6 +593,7 @@ function Chat(props: {
     if (!t || sending) return;
     const re = replying?.id;
     setText('');
+    client.stopTyping(contact.id);
     props.onCancelReply();
     setSending(true);
     try {
@@ -630,6 +663,7 @@ function Chat(props: {
               <h1 ref={heading} tabIndex={-1}>
                 {contact.name}
               </h1>
+              <PresenceLine client={client} contactId={contact.id} name={contact.name} />
               <button className="verify" onClick={props.onSafety}>
                 {contact.verified ? (
                   <>
@@ -728,7 +762,11 @@ function Chat(props: {
             placeholder={contact.blocked ? 'You blocked this contact' : contact.accessKey ? 'Message' : 'Waiting for them to share their invite'}
             value={text}
             disabled={closed}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (e.target.value.trim()) client.typing(contact.id);
+              else client.stopTyping(contact.id);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && replying) cancelReply();
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
