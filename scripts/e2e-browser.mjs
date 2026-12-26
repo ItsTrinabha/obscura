@@ -33,7 +33,8 @@ async function audit(page, selector, what) {
   assert(found.length === 0, `accessibility problems in ${what}: ${found.join('; ')}`);
 }
 
-const browser = await chromium.launch({ executablePath: exe, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+// The full Chromium in headless mode, not the stripped-down headless shell: the shell never shows notifications.
+const browser = await chromium.launch({ executablePath: exe, channel: exe ? undefined : 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 
 // Real media to send, produced by the browser itself: a PNG photo and a VP8/WebM video (MediaRecorder).
 let photoBytes, videoBytes;
