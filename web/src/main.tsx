@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { registerServiceWorker } from './pwa';
 import '@fontsource/big-shoulders-display/latin-900';
 import '@fontsource/barlow/latin-500';
 import '@fontsource/barlow/latin-600';
@@ -12,3 +13,5 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 );
+
+registerServiceWorker();

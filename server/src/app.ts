@@ -192,7 +192,8 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
         "form-action 'none'",
         "frame-ancestors 'none'",
         "require-trusted-types-for 'script'",
-        "trusted-types 'none'",
+        // One policy, which can only name the service worker (web/src/pwa.ts).
+        'trusted-types obscura-sw',
       ].join('; '),
     );
     reply.header('x-content-type-options', 'nosniff');

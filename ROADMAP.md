@@ -8,7 +8,7 @@ Each item must keep every existing guarantee: end-to-end encryption, sealed send
 no plaintext on the server or at rest, accessibility, and older clients still working.
 
 ## Up next
-- [ ] **Install as an app (PWA):** web app manifest, icons, offline app shell via a
+- [x] **Install as an app (PWA):** web app manifest, icons, offline app shell via a
       service worker that never caches decrypted data, "Add to home screen" prompt.
 - [ ] **Notifications:** Web Push that says only "New message" (no name, no text);
       the server learns a push endpoint, never who sent what. Off by default.
