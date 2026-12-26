@@ -6,7 +6,8 @@ import { Block, Close, Copy, Download, LinkIcon, Lock, Pencil, QR, Reply, Shield
 import { KeyPattern, Perforations } from './KeyPattern';
 import { formatBytes, reactionName, summary, TIMERS } from '../format';
 import { Prefs, SIZES } from '../prefs';
-import { isStandalone, useInstall } from '../pwa';
+import { isAppleMobile, isStandalone, useInstall } from '../pwa';
+import { disableNotifications, enableNotifications, notifySupported, notifyWanted } from '../notify';
 
 /** Native <dialog>: the browser traps focus, makes the page behind inert and handles Escape. */
 export function Modal(props: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
@@ -510,7 +511,7 @@ function Toggle(props: { label: string; help: string; on: boolean; onChange: (on
   );
 }
 
-export function DisplayModal(props: { prefs: Prefs; setPrefs: (p: Partial<Prefs>) => void; onClose: () => void }) {
+export function DisplayModal(props: { client: ObscuraClient; prefs: Prefs; setPrefs: (p: Partial<Prefs>) => void; onClose: () => void }) {
   const { prefs, setPrefs } = props;
   const themes: [Prefs['theme'], string][] = [
     ['system', 'Match device'],
@@ -552,6 +553,7 @@ export function DisplayModal(props: { prefs: Prefs; setPrefs: (p: Partial<Prefs>
         <Toggle label="Reduce motion" help="No developing effect on new messages" on={prefs.reduceMotion} onChange={(reduceMotion) => setPrefs({ reduceMotion })} />
         <Toggle label="Plain colours" help="One colour for every chat" on={prefs.plainColours} onChange={(plainColours) => setPrefs({ plainColours })} />
       </div>
+      <NotificationsSection client={props.client} />
       <AppSection />
     </Modal>
   );
@@ -575,6 +577,50 @@ function AppSection() {
     <section className="app-install" aria-labelledby="app-install-title">
       <h3 id="app-install-title">App</h3>
       {body}
+      <p role="status" className="fine">
+        {status}
+      </p>
+    </section>
+  );
+}
+
+const NOTIFY_STATUS = {
+  on: 'Notifications are on. They say only “New message”.',
+  off: 'Notifications are off.',
+  denied: 'Notifications are blocked for this site. Allow them in your browser settings, then try again.',
+  unsupported: 'This browser cannot show notifications for Obscura.',
+  error: 'Could not turn notifications on. Check your connection and try again.',
+} as const;
+
+function NotificationsSection(props: { client: ObscuraClient }) {
+  const [on, setOn] = useState(() => notifyWanted() && notifySupported() && Notification.permission === 'granted');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const supported = notifySupported();
+  return (
+    <section className="app-install" aria-labelledby="notify-title">
+      <h3 id="notify-title">Notifications</h3>
+      {supported ? (
+        <Toggle
+          label="Notify me"
+          help="Says only “New message”: never who wrote or what. Your phone's push service sees only that something arrived."
+          on={on}
+          onChange={async (want) => {
+            if (busy) return;
+            setBusy(true);
+            const r = want ? await enableNotifications(props.client) : await disableNotifications(props.client);
+            setOn(r === 'on');
+            setStatus(NOTIFY_STATUS[r]);
+            setBusy(false);
+          }}
+        />
+      ) : (
+        <p className="fine">
+          {isAppleMobile() && !isStandalone()
+            ? 'On iPhone and iPad, install Obscura first (Share, then Add to Home Screen), then turn notifications on here.'
+            : NOTIFY_STATUS.unsupported}
+        </p>
+      )}
       <p role="status" className="fine">
         {status}
       </p>

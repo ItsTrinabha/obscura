@@ -33,7 +33,8 @@ async function audit(page, selector, what) {
   assert(found.length === 0, `accessibility problems in ${what}: ${found.join('; ')}`);
 }
 
-const browser = await chromium.launch({ executablePath: exe, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+// The full Chromium in headless mode, not the stripped-down headless shell: the shell never shows notifications.
+const browser = await chromium.launch({ executablePath: exe, channel: exe ? undefined : 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 
 // Real media to send, produced by the browser itself: a PNG photo and a VP8/WebM video (MediaRecorder).
 let photoBytes, videoBytes;
@@ -378,6 +379,49 @@ log('Browser storage (IndexedDB) contains only ciphertext');
   await p.keyboard.press('Enter');
   await offer.waitFor({ state: 'detached' });
   await p.waitForFunction(() => document.activeElement?.classList.contains('new-chat'));
+
+  // Notifications: off by default; turning them on gives the server only a push endpoint, and a push shows
+  // only "New message". The browser's push service is stubbed: a test must not depend on Google's servers.
+  await alice.ctx.grantPermissions(['notifications']);
+  await p.evaluate(() => {
+    let sub = null;
+    PushManager.prototype.getSubscription = async () => sub;
+    PushManager.prototype.subscribe = async (o) =>
+      (sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/e2e-test-subscription', options: { applicationServerKey: o.applicationServerKey.buffer }, unsubscribe: async () => ((sub = null), true) });
+  });
+  await p.getByRole('button', { name: 'Display' }).click();
+  const notify = p.getByRole('switch', { name: 'Notify me' });
+  assert((await notify.getAttribute('aria-checked')) === 'false', 'notifications are off by default');
+  await notify.click();
+  await p.getByText('Notifications are on.').waitFor();
+  assert((await notify.getAttribute('aria-checked')) === 'true', 'notifications switched on');
+  await audit(p, '.modal', 'the notifications setting');
+  await p.keyboard.press('Escape');
+  await p.getByRole('button', { name: /Security/ }).click();
+  await p.getByRole('button', { name: 'What the server knows' }).click();
+  await p.getByText('"pushEndpoint": "https://fcm.googleapis.com/fcm/send/e2e-test-subscription"').waitFor();
+  await p.getByRole('button', { name: 'Close' }).click();
+  const cdp = await alice.ctx.newCDPSession(p);
+  const registrationId = new Promise((r) => cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => e.registrations[0] && r(e.registrations[0].registrationId)));
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.deliverPushMessage', { origin: new URL(BASE).origin, registrationId: await registrationId, data: 'Bob: meet me at six' });
+  // waitForFunction does not wait for a promise, so poll inside the page.
+  const shown = await p.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    for (let i = 0; i < 100; i++) {
+      const list = await reg.getNotifications();
+      if (list.length) return list.map((n) => `${n.title}|${n.body}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return [];
+  });
+  assert(shown.length === 1 && shown[0] === 'Obscura|New message', 'a push shows only "New message": ' + shown.join(','));
+  await cdp.detach();
+  await p.getByRole('button', { name: 'Display' }).click();
+  await notify.click();
+  await p.getByText('Notifications are off.').waitFor();
+  await p.keyboard.press('Escape');
+  log('Notifications are opt-in, give the server only a push endpoint, and say only "New message"');
 
   const manifest = await p.evaluate(async () => {
     const href = document.querySelector('link[rel=manifest]').href;

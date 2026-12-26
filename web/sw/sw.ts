@@ -65,3 +65,33 @@ self.addEventListener('fetch', (event) => {
   else if (r === 'asset') event.respondWith(asset(event.request));
   // 'network': not intercepted at all, the browser handles it as if there were no service worker.
 });
+
+/**
+ * Notifications. The server's push has no body, and anything in one is ignored:
+ * the notification never names a person or shows text, because the worker holds
+ * no keys and the vault is locked when the app is closed.
+ */
+const NOTIFICATION = { title: 'Obscura', body: 'New message', tag: 'obscura-new-message' } as const;
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    self.registration.showNotification(NOTIFICATION.title, {
+      body: NOTIFICATION.body,
+      tag: NOTIFICATION.tag, // one notification however many arrive
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    (async () => {
+      const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const mine = open.find((c) => new URL(c.url).origin === self.location.origin);
+      if (mine) await mine.focus();
+      else await self.clients.openWindow('/');
+    })(),
+  );
+});

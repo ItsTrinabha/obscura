@@ -279,3 +279,50 @@ is not a data store.
   `/sw.js` and throws for anything else.
 * **Install prompt.** The browser's own prompt is deferred and offered once in
   the chat list; turning it down is remembered in `localStorage` (no secret).
+
+## 19. Notifications (Web Push without content)
+
+Off by default, per device. Turning them on:
+
+1. The client fetches the server's VAPID public key, `GET /v1/push/key` →
+   `{publicKey}` (an uncompressed P-256 point, base64url). The server generates
+   the key pair once and keeps it in `DATA_DIR/vapid.json` (mode 0600).
+2. It subscribes with `PushManager.subscribe({userVisibleOnly: true,
+   applicationServerKey})` and sends **only the endpoint URL** in a signed
+   request: `PUT /v1/push {endpoint}`. `DELETE /v1/push` turns it off. The
+   subscription's encryption keys (`p256dh`, `auth`) are never sent, because the
+   server never sends a payload.
+3. On every connection the client checks that the server still has the
+   subscription and that the key matches (a reset server has a new key), and
+   subscribes again if not.
+
+**Endpoint check.** The server will make requests to the endpoint, so it must be
+`https:` on the default port, with no credentials or fragment, at most 1024
+characters, on one of `fcm.googleapis.com`, `updates.push.services.mozilla.com`,
+`*.push.apple.com` or `*.notify.windows.com`. Redirects are not followed.
+
+**Waking a device.** When a sealed envelope is queued for an account that has
+an endpoint and **no open WebSocket**, the server sends:
+
+```
+POST <endpoint>
+Authorization: vapid t=<JWT>, k=<publicKey>
+TTL: 86400
+Urgency: high
+(empty body)
+```
+
+The JWT is ES256 over `{"typ":"JWT","alg":"ES256"}` and
+`{aud: origin(endpoint), exp: now + 12 h, sub: PUSH_CONTACT}` (RFC 8292). At most
+one push per account per 30 seconds. A `404` or `410` answer deletes the
+subscription.
+
+**What the notification says.** The service worker shows the title "Obscura"
+and the text "New message", with one fixed tag so several pushes stay one
+notification. It ignores any payload, holds no keys, and cannot open the vault,
+so it could not name the sender even if it wanted to.
+
+**Metadata.** The server learns one more thing per account: the push endpoint
+(it appears in "What the server knows"). The push service learns that this device
+received something from this server, and when. Receipts, reactions and profile
+updates are envelopes too, so they can also cause a "New message" notification.

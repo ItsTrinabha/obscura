@@ -31,6 +31,7 @@ import {
   X25519_LEN,
 } from '@obscura/core';
 import { DB, dayNow, hourNow, openDb } from './db.js';
+import { fetchTransport, loadVapid, PUSH_COOLDOWN_MS, PushTransport, validEndpoint, vapidAuth } from './push.js';
 
 export interface ServerConfig {
   dataDir: string;
@@ -46,6 +47,10 @@ export interface ServerConfig {
   hsts: boolean;
   logLevel?: string;
   registrationsPerIpHour?: number;
+  /** Contact for push services (VAPID "sub"): a mailto: or https: URL. */
+  pushContact?: string;
+  /** How pushes leave the server; tests replace it. */
+  pushTransport?: PushTransport;
 }
 
 export const defaultConfig = (): ServerConfig => ({
@@ -60,6 +65,7 @@ export const defaultConfig = (): ServerConfig => ({
   hsts: process.env.HSTS === '1',
   logLevel: process.env.LOG_LEVEL ?? 'info',
   registrationsPerIpHour: Number(process.env.REGISTRATIONS_PER_IP_HOUR ?? 20),
+  pushContact: process.env.PUSH_CONTACT || undefined,
 });
 
 const ID_RE = /^[a-z2-7]{32}$/;
@@ -353,6 +359,7 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
         pqLastResortId: lr?.key_id ?? null,
       },
       pendingEnvelopes: env.map((e) => ({ id: e.id, bytes: e.bytes, receivedHour: new Date(e.received_hour * 3600_000).toISOString() })),
+      pushEndpoint: (getPush.get(id) as { endpoint: string } | undefined)?.endpoint ?? null,
       note: 'This is everything the server stores about you. No name, no phone number, no email, no contacts, no message contents, no sender identities, no IP addresses.',
     };
   });
@@ -437,6 +444,46 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
     }
   });
 
+  // ---------------------------------------------------------------- routes: push (notifications that say nothing)
+  const vapid = loadVapid(config.dataDir);
+  const pushContact = config.pushContact ?? 'mailto:push@obscura.invalid';
+  const pushTransport = config.pushTransport ?? fetchTransport;
+  const getPush = db.prepare('SELECT endpoint FROM push_subscriptions WHERE account_id = ?');
+  const lastPush = new Map<string, number>();
+
+  app.get('/v1/push/key', async () => ({ publicKey: vapid.publicKey }));
+
+  app.put('/v1/push', async (req) => {
+    const id = authenticate(req);
+    const endpoint = validEndpoint((req.body as { endpoint?: unknown })?.endpoint);
+    if (!endpoint) throw new HttpError(400, 'unsupported push endpoint');
+    db.prepare('INSERT OR REPLACE INTO push_subscriptions (account_id, endpoint) VALUES (?, ?)').run(id, endpoint);
+    return { ok: true };
+  });
+
+  app.delete('/v1/push', async (req) => {
+    const id = authenticate(req);
+    db.prepare('DELETE FROM push_subscriptions WHERE account_id = ?').run(id);
+    return { ok: true };
+  });
+
+  /** Wake a device that has no open connection. The push has no body: it says only that something arrived. */
+  function wake(account: string) {
+    const row = getPush.get(account) as { endpoint: string } | undefined;
+    if (!row) return;
+    const now = Date.now();
+    if ((lastPush.get(account) ?? 0) > now - PUSH_COOLDOWN_MS) return;
+    lastPush.set(account, now);
+    if (lastPush.size > 100_000) for (const [k, t] of lastPush) if (t < now - PUSH_COOLDOWN_MS) lastPush.delete(k);
+    const headers = { authorization: vapidAuth(vapid, row.endpoint, pushContact, now), ttl: String(24 * 3600), urgency: 'high' };
+    pushTransport(row.endpoint, { method: 'POST', headers, body: new Uint8Array(0) })
+      .then(({ status }) => {
+        // The browser unsubscribed or the subscription expired: forget it.
+        if (status === 404 || status === 410) db.prepare('DELETE FROM push_subscriptions WHERE account_id = ? AND endpoint = ?').run(account, row.endpoint);
+      })
+      .catch(() => undefined);
+  }
+
   // ---------------------------------------------------------------- routes: messages (sealed sender)
   const insertEnvelope = db.prepare('INSERT INTO envelopes (id, account_id, data, received_hour) VALUES (?, ?, ?, ?)');
   const countEnvelopes = db.prepare('SELECT COUNT(*) AS n FROM envelopes WHERE account_id = ?');
@@ -459,7 +506,9 @@ export async function buildApp(config: ServerConfig, existingDb?: DB): Promise<F
     const envId = randomId();
     insertEnvelope.run(envId, target, data, hourNow());
     const payload = JSON.stringify({ type: 'envelope', id: envId, data: data.toString('base64url') });
-    for (const ws of sockets.get(target) ?? []) ws.send(payload);
+    const live = sockets.get(target);
+    for (const ws of live ?? []) ws.send(payload);
+    if (!live?.size) wake(target);
     reply.code(202);
     return { ok: true };
   });
