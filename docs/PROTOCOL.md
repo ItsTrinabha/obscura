@@ -253,3 +253,29 @@ Search runs in the browser over the decrypted messages of the unlocked vault. No
 index is stored, so nothing new is written to disk, and no request is made, so the
 server cannot tell that a search happened. Each search re-reads the encrypted
 store, which keeps deleted and expired messages out of results by construction.
+
+## 18. Installed app and offline shell
+
+The web app ships a manifest and a service worker (`web/sw/sw.ts`, served as
+`/sw.js`, scope `/`). The worker exists so the app opens without a network; it
+is not a data store.
+
+* **Allowlist.** At build time the list of the app's own files (scripts, styles,
+  fonts, icons, manifest, and `/`) is written into the worker, and the cache name
+  is `obscura-shell-` followed by a hash of that list. Only those exact paths, and
+  page loads, are answered from the cache (`web/src/sw-policy.ts`).
+* **Never cached.** Any path under `/v1/` (checked before and after percent
+  decoding), other origins, non-GET requests, URLs with a query string, partial,
+  opaque or `no-store` answers. The worker does not intercept these at all.
+  Decrypted media lives in `blob:` URLs, which service workers never see, so
+  nothing decrypted can reach the cache.
+* **Page loads** go to the network first, so a new version is picked up at once.
+  If the network fails or takes more than 4 seconds (a sleeping server), the
+  cached `/` is served, with the headers it was stored with, including the CSP.
+* **Updates.** A new build has a new list, hence a new worker and cache name. It
+  installs, takes over, and deletes older `obscura-shell-*` caches.
+* **Trusted Types.** The CSP keeps `require-trusted-types-for 'script'` and
+  allows exactly one policy, `obscura-sw`, whose `createScriptURL` accepts only
+  `/sw.js` and throws for anything else.
+* **Install prompt.** The browser's own prompt is deferred and offered once in
+  the chat list; turning it down is remembered in `localStorage` (no secret).
