@@ -4,6 +4,7 @@ import { fold, formatDuration, MAX_FILE_BYTES, SearchHit } from '@obscura/core';
 import { clock, dayLabel, fadesIn, formatBytes, INLINE_AUDIO, INLINE_IMAGE, INLINE_VIDEO, listTime, previewText, reactionName, summary } from '../format';
 import type { Prefs } from '../prefs';
 import { useInstall } from '../pwa';
+import { syncNotifications } from '../notify';
 import { Alert, Back, Check, CheckCheck, Clock, Close, Dots, SearchIcon, File as FileIcon, Gear, Lock, Mic, More, Paperclip, Send, Shield, ShieldCheck, Shutter, Timer } from './Icons';
 import { canRecord, VoicePlayer, VoiceRecorder } from './Voice';
 import { colourClass, KeyPattern, Perforations } from './KeyPattern';
@@ -85,9 +86,13 @@ export function Messenger(props: {
     const ignoreLocked = () => undefined; // the vault may close while a read is in flight
     void refreshContacts().catch(ignoreLocked);
     void client.contacts().then((all) => Promise.all(all.map((c) => refreshLatest(c.id)))).catch(ignoreLocked);
+    if (client.online) void syncNotifications(client);
     const off = client.on((e: ClientEvent) => {
       if (!live) return;
-      if (e.type === 'connection') setOnline(e.state === 'online');
+      if (e.type === 'connection') {
+        setOnline(e.state === 'online');
+        if (e.state === 'online') void syncNotifications(client);
+      }
       if (e.type === 'contact') void refreshContacts().catch(ignoreLocked);
       if (e.type === 'error') setToast(e.error);
       if (e.type === 'reaction') {
@@ -316,7 +321,7 @@ export function Messenger(props: {
         />
       )}
       {modal?.kind === 'security' && <SecurityModal client={client} onClose={closeModal} onDestroyed={props.onDestroyed} />}
-      {modal?.kind === 'display' && <DisplayModal prefs={prefs} setPrefs={props.setPrefs} onClose={closeModal} />}
+      {modal?.kind === 'display' && <DisplayModal client={client} prefs={prefs} setPrefs={props.setPrefs} onClose={closeModal} />}
       {modal?.kind === 'options' && (
         <ChatOptionsModal client={client} contact={current(modal.contact)} onClose={closeModal} onSafety={() => setModal({ kind: 'safety', contact: modal.contact })} onToast={setToast} />
       )}
